@@ -23,6 +23,10 @@ class DirectionalPaddingTest(unittest.TestCase):
         )
         self.assertAlmostEqual(pad["south"], 5000.0)
 
+    def test_all_sides_keep_minimum_safety_margin(self):
+        pad = compute_directional_padding(1000.0, flow_azimuth=325.0)
+        self.assertGreaterEqual(min(pad["east"], pad["west"], pad["north"], pad["south"]), 5000.0)
+
     def test_missing_azimuth_uses_symmetric_fallback(self):
         pad = compute_directional_padding(1000.0, flow_azimuth=None)
         self.assertAlmostEqual(pad["east"], pad["west"])
