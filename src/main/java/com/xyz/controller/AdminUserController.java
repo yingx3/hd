@@ -2173,25 +2173,33 @@ public class AdminUserController {
     }
 
     private boolean isAvainitProJob(String jobId, File staticJobDir) {
+        return isAvainitProJobByFiles(staticJobDir, new File(proJobsRootDir(), jobId));
+    }
 
+    /**
+     * 显式 origin.txt 优先于旧版 dem.* 兼容判断。
+     * chain 表示全过程模拟任务，需要进入历史；avainit 表示启动模型内部动画，仍需过滤。
+     */
+    static boolean isAvainitProJobByFiles(File staticJobDir, File proJobDir) {
         File marker = new File(staticJobDir, "origin.txt");
+        if (!marker.isFile() && proJobDir != null) {
+            marker = new File(proJobDir, "origin.txt");
+        }
         if (marker.isFile()) {
             try {
                 String text = new String(Files.readAllBytes(marker.toPath()),
                         StandardCharsets.UTF_8).trim();
-                if ("avainit".equalsIgnoreCase(text)) {
-                    return true;
+                if (!text.isEmpty()) {
+                    return "avainit".equalsIgnoreCase(text);
                 }
             } catch (IOException ignored) {
-                // 交给下面的兼容判断
+                // 标记不可读时继续使用旧版兼容判断
             }
         }
-        // 兼容改版前的任务：启动模型会在任务根目录留下 dem.*（普通上传只在 inputs/ 下）
-        File[] legacy = new File(proJobsRootDir(), jobId).listFiles((d, n) ->
+        File[] legacy = proJobDir == null ? null : proJobDir.listFiles((d, n) ->
                 n.toLowerCase(Locale.ROOT).matches("dem\\.(tif|tiff|asc|txt)"));
         return legacy != null && legacy.length > 0;
     }
-
     private Map<String, Object> prepareProFrames(File framesDir, String prefix, String jobId, String sourceCrs)
 
             throws Exception {
@@ -3204,12 +3212,11 @@ public class AdminUserController {
             boolean recordInHistory = "1".equals(record) || "true".equalsIgnoreCase(record);
             File staticJobDir = new File(new File(staticDir, proStaticSubdir), proJobId);
             Files.createDirectories(new File(staticJobDir, "frames").toPath());
-            if (!recordInHistory) {
-                Files.write(new File(proJobDir, "origin.txt").toPath(),
-                        Arrays.asList("avainit"), StandardCharsets.UTF_8);
-                Files.write(new File(staticJobDir, "origin.txt").toPath(),
-                        Arrays.asList("avainit"), StandardCharsets.UTF_8);
-            }
+            String origin = recordInHistory ? "chain" : "avainit";
+            Files.write(new File(proJobDir, "origin.txt").toPath(),
+                    Arrays.asList(origin), StandardCharsets.UTF_8);
+            Files.write(new File(staticJobDir, "origin.txt").toPath(),
+                    Arrays.asList(origin), StandardCharsets.UTF_8);
 
             File demFile = null;
             if (dem != null && !dem.isEmpty()) {
