@@ -46,7 +46,7 @@ import numpy as np  # noqa: E402
 import rasterio  # noqa: E402
 from rasterio.crs import CRS  # noqa: E402
 from rasterio.transform import Affine  # noqa: E402
-from rasterio.warp import reproject, Resampling  # noqa: E402
+from rasterio.warp import reproject, transform_bounds, Resampling  # noqa: E402
 
 HEADER_KEYS = {
     "ncols", "nrows", "xllcorner", "yllcorner",
@@ -93,18 +93,70 @@ def write_asc(path, values, ncols, nrows, xll, yll, cellsize, nodata=-9999, fmt=
             fp.write(" ".join(fmt % v for v in values[row]) + "\n")
 
 
+def compute_directional_padding(span_max_m, flow_azimuth=None, downstream_extension_m=None):
+    """按坡向计算四侧缓冲；下游更大，四周保留最小安全缓冲。"""
+    span = max(float(span_max_m), 1.0)
+    upstream = max(1000.0, 0.5 * span)
+    lateral = max(3000.0, 1.0 * span)
+    downstream = max(8000.0, 3.5 * span)
+    if downstream_extension_m is not None:
+        requested = float(downstream_extension_m)
+        if requested > 0:
+            downstream = requested
+
+    if flow_azimuth is None or not math.isfinite(float(flow_azimuth)):
+        fallback = max(5000.0, 1.6 * span)
+        return {
+            "east": fallback,
+            "west": fallback,
+            "north": fallback,
+            "south": fallback,
+            "downstream_m": downstream,
+        }
+
+    rad = math.radians(float(flow_azimuth) % 360.0)
+    dx = math.sin(rad)
+    dy = math.cos(rad)
+    floor = 5000.0
+    return {
+        "east": max(floor, downstream * max(dx, 0.0) + upstream * max(-dx, 0.0) + lateral * abs(dy)),
+        "west": max(floor, downstream * max(-dx, 0.0) + upstream * max(dx, 0.0) + lateral * abs(dy)),
+        "north": max(floor, downstream * max(dy, 0.0) + upstream * max(-dy, 0.0) + lateral * abs(dx)),
+        "south": max(floor, downstream * max(-dy, 0.0) + upstream * max(dy, 0.0) + lateral * abs(dx)),
+        "downstream_m": downstream,
+    }
+
+
+def choose_domain_strategy(dem_cells, max_domain_cells):
+    """DEM 网格可承受时直接用完整范围，否则用方向性缓冲。"""
+    return "dem" if int(dem_cells) <= int(max_domain_cells) else "directional"
+
+
+def place_source_on_grid(source, out_nrows, out_ncols, left_pad, bottom_pad):
+    """按 ASC 北在上行序，把源区放到输出网格的正确位置。"""
+    source = np.asarray(source, dtype=np.float64)
+    top_pad = int(out_nrows) - int(bottom_pad) - source.shape[0]
+    if top_pad < 0 or left_pad < 0 or left_pad + source.shape[1] > out_ncols:
+        raise ValueError("源区无法放入目标计算域")
+    placed = np.zeros((int(out_nrows), int(out_ncols)), dtype=np.float64)
+    placed[top_pad:top_pad + source.shape[0], left_pad:left_pad + source.shape[1]] = source
+    return placed
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-asc", required=True, help="手绘源区厚度场（决定目标网格）")
     parser.add_argument("--dem", required=True, help="地形栅格（tif/tiff/asc/txt）")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--crs", default="EPSG:32646", help="目标坐标系（与源区 ASC 一致）")
+    parser.add_argument("--flow-azimuth", type=float, default=None, help="下坡方向，正北顺时针角度（度）")
+    parser.add_argument("--downstream-extension-m", type=float, default=None, help="手动指定下游扩展距离（m）")
+    parser.add_argument("--max-domain-cells", type=int, default=150000, help="计算域最大像元数")
     args = parser.parse_args()
 
     ncols, nrows, xll, yll, cellsize, h = read_asc(args.source_asc)
     h = np.where(np.isfinite(h), np.maximum(h, 0.0), 0.0)
 
-    # 统一到 30 m 网格：SDP 的 ZMAX 是 10 m，直接用会让动力学计算域过大
     if cellsize < 29.999:
         from scipy.ndimage import zoom
         factor = cellsize / 30.0
@@ -112,8 +164,6 @@ def main():
         cellsize = 30.0
         nrows, ncols = h.shape
 
-
-    # 计算域必须容纳下游流动：按源区跨度外扩（与前端近似动画同一口径）
     rows_src, cols_src = np.nonzero(h > 0)
     if rows_src.size == 0:
         raise ValueError("源区 ASC 没有有效厚度像元")
@@ -121,8 +171,6 @@ def main():
     span_y = float(rows_src.max() - rows_src.min() + 1) * cellsize
     span_max = max(span_x, span_y, cellsize)
 
-    # 大范围源区（例如 SDP 的 ZMAX 全图）先裁剪到有效范围的包围盒，
-    # 否则外扩后的计算域会大到无法计算。
     r0 = max(0, int(rows_src.min()) - 1)
     r1 = min(nrows, int(rows_src.max()) + 2)
     c0 = max(0, int(cols_src.min()) - 1)
@@ -133,29 +181,84 @@ def main():
         yll = yll + (nrows - r1) * cellsize
         nrows, ncols = h.shape
 
-    pad_cells = int(math.ceil(1.2 * 1.35 * span_max / cellsize))
-
-    pad_cells = max(4, min(80, pad_cells))
-
-    out_ncols = ncols + 2 * pad_cells
-    out_nrows = nrows + 2 * pad_cells
-    out_xll = xll - pad_cells * cellsize
-    out_yll = yll - pad_cells * cellsize
-    h_pad = np.zeros((out_nrows, out_ncols), dtype=np.float64)
-    h_pad[pad_cells:pad_cells + nrows, pad_cells:pad_cells + ncols] = h
-
     dst_crs = CRS.from_user_input(args.crs)
-    dst_transform = Affine(cellsize, 0.0, out_xll, 0.0, -cellsize, out_yll + out_nrows * cellsize)
+    source_x0 = xll
+    source_y0 = yll
+    source_x1 = xll + ncols * cellsize
+    source_y1 = yll + nrows * cellsize
 
+    with rasterio.open(args.dem) as src_info:
+        src_crs = src_info.crs or dst_crs
+        dem_left, dem_bottom, dem_right, dem_top = transform_bounds(
+            src_crs, dst_crs, *src_info.bounds, densify_pts=21)
 
+    dem_est_cols = max(1, int(math.ceil((dem_right - dem_left) / cellsize)))
+    dem_est_rows = max(1, int(math.ceil((dem_top - dem_bottom) / cellsize)))
+    domain_strategy = choose_domain_strategy(
+        dem_est_cols * dem_est_rows, args.max_domain_cells)
+
+    def aligned_ceil(value, base, step):
+        return base + math.ceil((value - base) / step - 1e-9) * step
+
+    def aligned_floor(value, base, step):
+        return base + math.floor((value - base) / step + 1e-9) * step
+
+    pad_m = None
+    requested_downstream_m = None
+    if domain_strategy == "dem":
+        requested_x0 = dem_left
+        requested_y0 = dem_bottom
+        requested_x1 = dem_right
+        requested_y1 = dem_top
+    else:
+        pad_m = compute_directional_padding(
+            span_max,
+            flow_azimuth=args.flow_azimuth,
+            downstream_extension_m=args.downstream_extension_m,
+        )
+        requested_downstream_m = float(pad_m["downstream_m"])
+        pad_e = max(0, int(math.ceil(pad_m["east"] / cellsize)))
+        pad_w = max(0, int(math.ceil(pad_m["west"] / cellsize)))
+        pad_n = max(0, int(math.ceil(pad_m["north"] / cellsize)))
+        pad_s = max(0, int(math.ceil(pad_m["south"] / cellsize)))
+        requested_x0 = source_x0 - pad_w * cellsize
+        requested_y0 = source_y0 - pad_s * cellsize
+        requested_x1 = source_x1 + pad_e * cellsize
+        requested_y1 = source_y1 + pad_n * cellsize
+
+    out_x0 = max(requested_x0, aligned_ceil(dem_left, xll, cellsize))
+    out_y0 = max(requested_y0, aligned_ceil(dem_bottom, yll, cellsize))
+    out_x1 = min(requested_x1, aligned_floor(dem_right, xll, cellsize))
+    out_y1 = min(requested_y1, aligned_floor(dem_top, yll, cellsize))
+
+    if out_x1 <= out_x0 or out_y1 <= out_y0:
+        raise ValueError("DEM 有效范围与源区计算域没有重叠")
+    if source_x0 < out_x0 - 0.1 or source_x1 > out_x1 + 0.1 \
+            or source_y0 < out_y0 - 0.1 or source_y1 > out_y1 + 0.1:
+        raise ValueError("DEM 有效范围不足以覆盖源区本体")
+
+    out_ncols = int(round((out_x1 - out_x0) / cellsize))
+    out_nrows = int(round((out_y1 - out_y0) / cellsize))
+    out_cells = int(out_ncols * out_nrows)
+    if out_cells > int(args.max_domain_cells):
+        raise ValueError(
+            "计算域过大：%d 个像元，超过上限 %d；请增大网格或减小下游扩展距离"
+            % (out_cells, int(args.max_domain_cells)))
+
+    left_pad = int(round((source_x0 - out_x0) / cellsize))
+    bottom_pad = int(round((source_y0 - out_y0) / cellsize))
+    top_cells = int(out_nrows) - bottom_pad - nrows
+    h_pad = place_source_on_grid(
+        h, out_nrows, out_ncols, left_pad=left_pad, bottom_pad=bottom_pad)
+
+    dst_transform = Affine(
+        cellsize, 0.0, out_x0, 0.0, -cellsize, out_y0 + out_nrows * cellsize)
     with rasterio.open(args.dem) as src:
         band = src.read(1).astype(np.float64)
         if src.nodata is not None:
             band = np.where(band == src.nodata, np.nan, band)
         band = np.where(np.isfinite(band), band, np.nan)
-        src_crs = src.crs or dst_crs
         dem = np.full((out_nrows, out_ncols), np.nan, dtype=np.float64)
-
         reproject(
             source=band,
             destination=dem,
@@ -172,13 +275,40 @@ def main():
     if valid.size == 0:
         raise ValueError("DEM 与源区范围没有重叠，或 DEM 无有效高程")
     filled_cells = int(np.count_nonzero(~np.isfinite(dem)))
+    max_filled = max(16, int(out_cells * 0.02))
+    if filled_cells > max_filled:
+        raise ValueError(
+            "DEM 有效覆盖不足：计算域内 %d/%d 个像元为 NoData；请提供覆盖下游的完整 DEM"
+            % (filled_cells, out_cells))
     if filled_cells > 0:
-        # 用最近的有效高程补齐（比用中值铺平更接近真实地形）
         from scipy.ndimage import distance_transform_edt
         nearest = distance_transform_edt(~np.isfinite(dem),
                                          return_distances=False, return_indices=True)
         dem = dem[tuple(nearest)]
 
+    domain_clipped_by_dem = (
+        abs(out_x0 - requested_x0) > 0.1 or abs(out_y0 - requested_y0) > 0.1
+        or abs(out_x1 - requested_x1) > 0.1 or abs(out_y1 - requested_y1) > 0.1
+    )
+
+    applied_downstream_m = None
+    if requested_downstream_m is not None and args.flow_azimuth is not None \
+            and math.isfinite(float(args.flow_azimuth)):
+        rad = math.radians(float(args.flow_azimuth) % 360.0)
+        dx = math.sin(rad)
+        dy = math.cos(rad)
+        east_avail = max(0.0, out_x1 - source_x1)
+        west_avail = max(0.0, source_x0 - out_x0)
+        north_avail = max(0.0, out_y1 - source_y1)
+        south_avail = max(0.0, source_y0 - out_y0)
+        applied_downstream_m = min(
+            requested_downstream_m,
+            abs(dx) * (east_avail if dx >= 0 else west_avail)
+            + abs(dy) * (north_avail if dy >= 0 else south_avail),
+        )
+
+    out_xll = out_x0
+    out_yll = out_y0
     zl = dem
     zb = dem + h_pad
     hw = np.zeros_like(dem)
@@ -188,6 +318,12 @@ def main():
     write_asc(os.path.join(args.out_dir, "zb.asc"), zb, out_ncols, out_nrows, out_xll, out_yll, cellsize)
     write_asc(os.path.join(args.out_dir, "hw.asc"), hw, out_ncols, out_nrows, out_xll, out_yll, cellsize)
 
+    pad_cells = {
+        "east": int(round((out_x1 - source_x1) / cellsize)),
+        "west": int(round((source_x0 - out_x0) / cellsize)),
+        "north": int(round((out_y1 - source_y1) / cellsize)),
+        "south": int(round((source_y0 - out_y0) / cellsize)),
+    }
     out = {
         "ncols": out_ncols,
         "nrows": out_nrows,
@@ -195,7 +331,10 @@ def main():
         "xllcorner": out_xll,
         "yllcorner": out_yll,
         "padCells": pad_cells,
-
+        "domainStrategy": domain_strategy,
+        "requestedDownstreamM": requested_downstream_m,
+        "appliedDownstreamM": applied_downstream_m,
+        "domainClippedByDem": bool(domain_clipped_by_dem),
         "crs": str(dst_crs),
         "demMin": float(np.min(dem)),
         "demMax": float(np.max(dem)),
@@ -206,7 +345,6 @@ def main():
         "outputs": ["zb.asc", "zl.asc", "hw.asc"],
     }
     print("RESULT_JSON=" + json.dumps(out, ensure_ascii=False))
-
 
 if __name__ == "__main__":
     main()

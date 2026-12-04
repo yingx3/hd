@@ -1,0 +1,51 @@
+import unittest
+
+import numpy as np
+
+from suanfa.avainit.build_pro_inputs import (
+    choose_domain_strategy,
+    compute_directional_padding,
+    place_source_on_grid,
+)
+
+
+class DirectionalPaddingTest(unittest.TestCase):
+    def test_southward_flow_expands_south_more_than_north(self):
+        pad = compute_directional_padding(1000.0, flow_azimuth=180.0)
+        self.assertGreater(pad["south"], pad["north"])
+
+    def test_westward_flow_expands_west_more_than_east(self):
+        pad = compute_directional_padding(1000.0, flow_azimuth=270.0)
+        self.assertGreater(pad["west"], pad["east"])
+
+    def test_missing_azimuth_uses_symmetric_fallback(self):
+        pad = compute_directional_padding(1000.0, flow_azimuth=None)
+        self.assertAlmostEqual(pad["east"], pad["west"])
+        self.assertAlmostEqual(pad["north"], pad["south"])
+
+
+class SourcePlacementTest(unittest.TestCase):
+    def test_asymmetric_bottom_padding_places_source_above_bottom(self):
+        source = np.arange(1, 10, dtype=float).reshape(3, 3)
+        placed = place_source_on_grid(
+            source,
+            out_nrows=10,
+            out_ncols=8,
+            left_pad=1,
+            bottom_pad=2,
+        )
+        expected_row = 10 - 2 - 3
+        self.assertTrue(np.array_equal(placed[expected_row:expected_row + 3, 1:4], source))
+        self.assertFalse(np.any(placed[2:5, 1:4]))
+
+
+class DomainStrategyTest(unittest.TestCase):
+    def test_uses_full_dem_when_within_limit(self):
+        self.assertEqual(choose_domain_strategy(133408, 150000), "dem")
+
+    def test_uses_directional_when_dem_too_large(self):
+        self.assertEqual(choose_domain_strategy(300000, 150000), "directional")
+
+
+if __name__ == "__main__":
+    unittest.main()
