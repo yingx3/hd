@@ -1,6 +1,7 @@
 import unittest
+import numpy as np
 
-from suanfa.avainit.build_pro_inputs import compute_directional_padding
+from suanfa.avainit.build_pro_inputs import compute_directional_padding, place_source_on_grid
 
 
 class DirectionalPaddingTest(unittest.TestCase):
@@ -33,5 +34,19 @@ class DirectionalPaddingTest(unittest.TestCase):
         self.assertEqual(pad["north"], pad["south"])
 
 
+
+class SourcePlacementTest(unittest.TestCase):
+    def test_asymmetric_bottom_padding_places_source_above_bottom(self):
+        source = np.arange(1, 10, dtype=float).reshape(3, 3)
+        placed = place_source_on_grid(
+            source,
+            out_nrows=10,
+            out_ncols=8,
+            left_pad=1,
+            bottom_pad=2,
+        )
+        expected_row = 10 - 2 - 3
+        self.assertTrue(np.array_equal(placed[expected_row:expected_row + 3, 1:4], source))
+        self.assertFalse(np.any(placed[2:5, 1:4]))
 if __name__ == "__main__":
     unittest.main()
