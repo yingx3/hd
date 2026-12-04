@@ -125,18 +125,6 @@ def compute_directional_padding(span_max_m, flow_azimuth=None, downstream_extens
         "downstream_m": downstream,
     }
 
-def place_source_on_grid(source, out_nrows, out_ncols, left_pad, bottom_pad):
-    """按 ASC 的北在上行序，把源区放到输出网格的正确南北位置。"""
-    source = np.asarray(source, dtype=np.float64)
-    top_pad = int(out_nrows) - int(bottom_pad) - source.shape[0]
-    if top_pad < 0 or left_pad < 0 \
-            or left_pad + source.shape[1] > out_ncols:
-        raise ValueError("源区无法放入目标计算域")
-    placed = np.zeros((int(out_nrows), int(out_ncols)), dtype=np.float64)
-    placed[top_pad:top_pad + source.shape[0],
-           left_pad:left_pad + source.shape[1]] = source
-    return placed
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-asc", required=True, help="手绘源区厚度场（决定目标网格）")
@@ -230,8 +218,8 @@ def main():
 
         left_pad = int(round((source_x0 - out_x0) / cellsize))
         bottom_pad = int(round((source_y0 - out_y0) / cellsize))
-        h_pad = place_source_on_grid(
-            h, out_nrows, out_ncols, left_pad=left_pad, bottom_pad=bottom_pad)
+        h_pad = np.zeros((out_nrows, out_ncols), dtype=np.float64)
+        h_pad[bottom_pad:bottom_pad + nrows, left_pad:left_pad + ncols] = h
 
         dst_transform = Affine(
             cellsize, 0.0, out_x0, 0.0, -cellsize, out_y0 + out_nrows * cellsize)
