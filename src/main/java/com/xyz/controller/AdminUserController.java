@@ -2245,23 +2245,6 @@ public class AdminUserController {
         }
 
         if (!frameFiles.isEmpty()) {
-            File lastFrame = new File(framesDir, frameFiles.get(frameFiles.size() - 1));
-            try {
-                AscGridBoundaryDetector.BoundaryContact contact =
-                        AscGridBoundaryDetector.detect(lastFrame, 0.01);
-                meta.put("domainBoundaryHit", contact.hit());
-                if (contact.hit()) {
-                    List<String> sides = new ArrayList<>();
-                    if (contact.north()) sides.add("north");
-                    if (contact.south()) sides.add("south");
-                    if (contact.east()) sides.add("east");
-                    if (contact.west()) sides.add("west");
-                    meta.put("domainBoundarySides", sides);
-                    meta.put("domainWarning", "结果接触计算域边界，可能发生空间截断，请增加下游扩展距离");
-                }
-            } catch (Exception boundaryError) {
-                System.err.println("Pro 边界检测失败 " + jobId + ": " + boundaryError.getMessage());
-            }
             File first = new File(framesDir, frameFiles.get(0));
             AscGridMetadataReader.GridInfo info = AscGridMetadataReader.read(first);
             meta.putIfAbsent("ncols", info.ncols);
@@ -3203,9 +3186,6 @@ public class AdminUserController {
             @RequestParam(value = "dem", required = false) MultipartFile dem,
             @RequestParam(value = "reuseProJobId", required = false) String reuseProJobId,
             @RequestParam(value = "sourceCrs", required = false) String sourceCrs,
-            @RequestParam(value = "flowAzimuth", required = false) String flowAzimuthText,
-            @RequestParam(value = "downstreamExtensionM", required = false) String downstreamExtensionText,
-            @RequestParam(value = "maxDomainCells", required = false) String maxDomainCellsText,
             @RequestParam(value = "record", required = false, defaultValue = "0") String record) {
         // 源区来源：冰岩崩启动模型保存的手绘源区 ASC
         String sourceId;
@@ -3278,21 +3258,6 @@ public class AdminUserController {
                     "--dem", demFile.getAbsolutePath(),
                     "--out-dir", inputsDir.getAbsolutePath(),
                     "--crs", crs));
-            double flowAzimuth = numOr(flowAzimuthText, Double.NaN);
-            if (Double.isFinite(flowAzimuth)) {
-                cmd.add("--flow-azimuth");
-                cmd.add(String.valueOf(flowAzimuth));
-            }
-            double downstreamExtension = numOr(downstreamExtensionText, Double.NaN);
-            if (Double.isFinite(downstreamExtension) && downstreamExtension > 0) {
-                cmd.add("--downstream-extension-m");
-                cmd.add(String.valueOf(downstreamExtension));
-            }
-            double maxDomainCells = numOr(maxDomainCellsText, 300000);
-            if (Double.isFinite(maxDomainCells) && maxDomainCells >= 10000) {
-                cmd.add("--max-domain-cells");
-                cmd.add(String.valueOf((long) maxDomainCells));
-            }
             ProcessResult pr = runProcess(cmd, new File(projectRoot), processTimeoutSeconds,
                     "[avainit-pro-inputs] ", StandardCharsets.UTF_8);
             if (pr.exitCode != 0) {
