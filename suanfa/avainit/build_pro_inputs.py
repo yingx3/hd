@@ -96,16 +96,16 @@ def write_asc(path, values, ncols, nrows, xll, yll, cellsize, nodata=-9999, fmt=
 def compute_directional_padding(span_max_m, flow_azimuth=None, downstream_extension_m=None):
     """按下坡方向计算上、下游和左右缓冲区，单位 m。"""
     span = max(float(span_max_m), 1.0)
-    upstream = max(1000.0, 0.5 * span)
+    upstream = max(500.0, 0.3 * span)
     lateral = max(1000.0, 0.8 * span)
-    downstream = max(6000.0, 3.5 * span)
+    downstream = max(3000.0, 2.5 * span)
     if downstream_extension_m is not None:
         requested = float(downstream_extension_m)
         if requested > 0:
             downstream = requested
 
     if flow_azimuth is None or not math.isfinite(float(flow_azimuth)):
-        fallback = max(5000.0, 1.6 * span)
+        fallback = max(1000.0, 1.6 * span)
         return {
             "east": fallback,
             "west": fallback,
@@ -118,10 +118,10 @@ def compute_directional_padding(span_max_m, flow_azimuth=None, downstream_extens
     dx = math.sin(rad)
     dy = math.cos(rad)
     return {
-        "east": max(5000.0, downstream * max(dx, 0.0) + upstream * max(-dx, 0.0) + lateral * abs(dy)),
-        "west": max(5000.0, downstream * max(-dx, 0.0) + upstream * max(dx, 0.0) + lateral * abs(dy)),
-        "north": max(5000.0, downstream * max(dy, 0.0) + upstream * max(-dy, 0.0) + lateral * abs(dx)),
-        "south": max(5000.0, downstream * max(-dy, 0.0) + upstream * max(dy, 0.0) + lateral * abs(dx)),
+        "east": downstream * max(dx, 0.0) + upstream * max(-dx, 0.0) + lateral * abs(dy),
+        "west": downstream * max(-dx, 0.0) + upstream * max(dx, 0.0) + lateral * abs(dy),
+        "north": downstream * max(dy, 0.0) + upstream * max(-dy, 0.0) + lateral * abs(dx),
+        "south": downstream * max(-dy, 0.0) + upstream * max(dy, 0.0) + lateral * abs(dx),
         "downstream_m": downstream,
     }
 
