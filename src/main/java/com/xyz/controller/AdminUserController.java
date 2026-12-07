@@ -1,8 +1,10 @@
 package com.xyz.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xyz.service.GullyDammingService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import lombok.Data;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -78,6 +80,9 @@ public class AdminUserController {
     private String transformerScript;
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
+    @Autowired
+    private GullyDammingService gullyDammingService;
 
     /** 冰川泥石流动力学模型（DepthAveraged2D）网格坐标系，用于把 SDP 结果重投影对齐。 */
     @Value("${app.avaflow-alpha.source-crs:EPSG:32646}")
@@ -1063,6 +1068,29 @@ public class AdminUserController {
     }
 
 
+    @PostMapping(value = "/gully_damming", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> runGullyDamming(
+            @RequestParam("files") MultipartFile[] files,
+            @RequestParam(value = "cfThreshold", defaultValue = "-8.572") double cfThreshold,
+            @RequestParam(value = "gammaB", defaultValue = "2.1") double gammaB,
+            @RequestParam(value = "gammaM", defaultValue = "1.0") double gammaM) {
+        try {
+            Map<String, Object> result = gullyDammingService.run(
+                    files, cfThreshold, gammaB, gammaM, new File(projectRoot));
+            return ResponseEntity.ok(result);
+        } catch (IllegalArgumentException e) {
+            Map<String, Object> error = new LinkedHashMap<>();
+            error.put("status", "error");
+            error.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(error);
+        } catch (Exception e) {
+            e.printStackTrace();
+            Map<String, Object> error = new LinkedHashMap<>();
+            error.put("status", "error");
+            error.put("message", "沟谷堵江计算失败：" + e.getMessage());
+            return ResponseEntity.internalServerError().body(error);
+        }
+    }
     @PostMapping("/seismic")
     public ResponseEntity<?> processSeismic(@RequestBody Map<String, Object> body) {
         try {
