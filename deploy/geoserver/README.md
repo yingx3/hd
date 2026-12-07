@@ -5,31 +5,37 @@
 ## 工作区与图层
 
 - GeoServer 工作区：`ZHLXT_RISK`
-- 已发布图层：17 套矢量、11 景栅格
+- 已发布图层：17 套矢量、11 景栅格，共 28 个新图层
 - 前端配置：`E:\Projects\ZHLXT\demo\src\config\riskSourceCatalog.js`
 - WMS：`/geoserver/ZHLXT_RISK/wms`
 - WFS：`/geoserver/ZHLXT_RISK/ows`
 
-## 已发布业务样式
+## 配色与图例
 
-| 样式文件 | 默认应用图层 | 说明 |
-| --- | --- | --- |
-| `risk_source_damming_assessment.sld` | `damming_assessment_601` | Ⅰ–Ⅳ级堵江评价面，未评价沟谷透明灰 |
-| `risk_source_predicted_damming_points.sld` | `predicted_damming_points_44` | 44处预测堵江点分级符号与大比例尺编号 |
-| `risk_source_landslide_susceptibility.sld` | `landslide_susceptibility_5class` | 1–5级离散易发性色带 |
-| `risk_source_tectonic_fault_zoning.sld` | `tectonic_fault_zoning_4lvl` | 1–4级构造—断裂靶区配色 |
-| `risk_source_hidden_landslide_outline.sld` | `hidden_damming_landslides_lines_7` | 隐伏型滑坡轮廓高亮虚线 |
-| `risk_source_hidden_debris_flow_outline.sld` | `hidden_damming_debris_flows_lines_2` | 隐伏型冰川泥石流轮廓高亮虚线 |
+28 个新图层全部使用平台统一的深蓝—青色系，并对风险等级使用青蓝、琥珀、橙红和洋红作为强调色，不再使用 GeoServer 默认黑白样式。
 
-## 重新发布样式
+- 栅格：高程、坡度、坡向、TWI、断层密度、PGA、FVC、岩体类型、年降水量、滑坡易发性等均配置连续色带或离散色带。
+- 点图层：历史滑坡、崩塌、泥石流、沟口、汇入口、预测堵江点和隐伏风险源使用不同颜色与尺寸。
+- 线图层：受纳干流、区域水系、主沟道、研究区边界和隐伏轮廓使用青色、蓝色、黄色和橙色描边。
+- 面图层：冰湖、沟谷流域、堵江评价面和构造靶区使用半透明彩色填充。
 
-默认连接本机 `http://localhost:8090/geoserver`，账号 `admin / geoserver`：
+样式清单位于 `risk_source_styles/manifest.csv`，前端每个图层的图例配置位于 `riskSourceCatalog.js` 的 `legend` 字段。
+
+## 重新生成并发布样式
+
+如需调整统一色系，先修改：
+
+```powershell
+.\scripts\generate_risk_source_styles.ps1
+```
+
+然后发布到本机 GeoServer：
 
 ```powershell
 .\scripts\deploy_risk_source_geoserver.ps1
 ```
 
-如 GeoServer 地址或账号不同：
+默认连接 `http://localhost:8090/geoserver`，账号 `admin / geoserver`。如地址或账号不同：
 
 ```powershell
 .\scripts\deploy_risk_source_geoserver.ps1 `
