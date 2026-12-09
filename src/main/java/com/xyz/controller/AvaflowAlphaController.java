@@ -469,6 +469,7 @@ public class AvaflowAlphaController {
         if (files == null || files.length == 0) {
             return null;
         }
+        File terrainAsc = publishTerrainAsc(framesDir, jobId);
         Arrays.sort(files, Comparator.comparing(File::getName));
         int frameCount = files.length;
 
@@ -523,6 +524,17 @@ public class AvaflowAlphaController {
             }
             meta.put("globalMin", hasValue ? globalMin : 0.0);
             meta.put("globalMax", hasValue ? globalMax : 0.0);
+            if (terrainAsc.isFile()) {
+                try {
+                    AscGridMetadataReader.GridInfo terrainInfo = AscGridMetadataReader.read(terrainAsc);
+                    AscGridMetadataReader.GridInfo flowInfo = AscGridMetadataReader.read(files[0]);
+                    Object maxValue = meta.get("globalMax");
+                    double depthMax = maxValue instanceof Number ? ((Number) maxValue).doubleValue() : 0.0;
+                    AscVolumeMetadata.enrich(meta, terrainInfo, flowInfo, depthMax);
+                } catch (Exception e) {
+                    System.err.println("avaflow_alpha 历史地形三维元数据生成失败 " + jobId + ": " + e.getMessage());
+                }
+            }
 
             history.put("jobId", jobId);
             history.put("model", "avaflow_alpha");
@@ -566,6 +578,7 @@ public class AvaflowAlphaController {
         result.put("status", "ok");
         result.put("outputBase", rootPath);
         result.put("ascBase", rootPath + "/frames");
+        result.put("terrainAsc", terrainAsc.isFile() ? rootPath + "/frames/terrain.asc" : null);
         result.put("frameFiles", frameFiles);
         result.put("frameCount", frameCount);
         result.put("bbox", meta.get("bbox"));
@@ -612,6 +625,14 @@ public class AvaflowAlphaController {
         return jobDir.lastModified();
     }
 
+    private File publishTerrainAsc(File framesDir, String jobId) throws IOException {
+        File source = new File(new File(alphaJobDir(jobId), "input"), "z.asc");
+        File target = new File(framesDir, "terrain.asc");
+        if (source.isFile()) {
+            Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        return target;
+    }
     private Map<String, Object> prepareAlphaFrames(File asciiDir, String jobId) throws IOException {
         Map<String, Object> out = new LinkedHashMap<>();
         String outputBase = "/ng/" + alphaStaticSubdir + "/" + jobId;
@@ -647,6 +668,7 @@ public class AvaflowAlphaController {
             }
         }
 
+        File terrainAsc = publishTerrainAsc(framesDir, jobId);
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("sourceCrs", alphaSourceCrs);
         meta.put("field", "solid");
@@ -670,10 +692,19 @@ public class AvaflowAlphaController {
         }
         meta.put("globalMin", hasValue ? globalMin : 0.0);
         meta.put("globalMax", hasValue ? globalMax : 0.0);
+        if (terrainAsc.isFile() && first != null) {
+            try {
+                AscGridMetadataReader.GridInfo terrainInfo = AscGridMetadataReader.read(terrainAsc);
+                AscVolumeMetadata.enrich(meta, terrainInfo, first, hasValue ? globalMax : 0.0);
+            } catch (Exception e) {
+                System.err.println("avaflow_alpha 地形三维元数据生成失败 " + jobId + ": " + e.getMessage());
+            }
+        }
 
         out.put("frameCount", frameFiles.size());
         out.put("outputBase", outputBase);
         out.put("ascBase", ascBase);
+        out.put("terrainAsc", terrainAsc.isFile() ? ascBase + "/terrain.asc" : null);
         out.put("frameFiles", frameFiles);
         out.put("meta", meta);
         out.put("bbox", meta.get("bbox"));
