@@ -871,9 +871,9 @@ def run_simulation(job_dir, args):
                 pass
 
     terrain_path = os.path.join(frames_dir, "terrain.asc")
-    write_asc(terrain_path, arrays["zb"], grid)
-    terrain_min = float(np.nanmin(arrays["zb"])) if arrays["zb"].size else 0.0
-    terrain_max = float(np.nanmax(arrays["zb"])) if arrays["zb"].size else 0.0
+    write_asc(terrain_path, arrays["zl"], grid)
+    terrain_min = float(np.nanmin(arrays["zl"])) if arrays["zl"].size else 0.0
+    terrain_max = float(np.nanmax(arrays["zl"])) if arrays["zl"].size else 0.0
 
     expected_calls = max(1, int(math.ceil(tmax / max(interval, 1e-6))) + 1)
     max_frames = max(1, int(args.max_frames))

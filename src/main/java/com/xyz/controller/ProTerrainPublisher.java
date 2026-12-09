@@ -14,10 +14,13 @@ final class ProTerrainPublisher {
 
     static File publish(File framesDir, File jobDir) throws IOException {
         File target = new File(framesDir, "terrain.asc");
-        if (target.isFile()) {
-            return target;
+        File source = new File(new File(jobDir, "inputs"), "zl.asc");
+        if (!source.isFile()) {
+            source = new File(jobDir, "zl.asc");
         }
-        File source = new File(new File(jobDir, "inputs"), "zb.asc");
+        if (!source.isFile()) {
+            source = new File(new File(jobDir, "inputs"), "zb.asc");
+        }
         if (!source.isFile()) {
             source = new File(jobDir, "zb.asc");
         }

@@ -14,16 +14,17 @@ class ProTerrainPublisherTest {
     Path tempDir;
 
     @Test
-    void publishesProBedTerrainIntoStaticFrames() throws Exception {
+    void publishesProBedTerrainAndReplacesWrongCachedTerrain() throws Exception {
         Path jobDir = Files.createDirectory(tempDir.resolve("job"));
         Path inputDir = Files.createDirectory(jobDir.resolve("inputs"));
         Path framesDir = Files.createDirectory(tempDir.resolve("frames"));
-        Path bedAsc = inputDir.resolve("zb.asc");
-        Files.writeString(bedAsc, "test-terrain");
+        Files.writeString(inputDir.resolve("zb.asc"), "flow-top-terrain");
+        Files.writeString(inputDir.resolve("zl.asc"), "bed-terrain");
+        Files.writeString(framesDir.resolve("terrain.asc"), "stale-terrain");
 
         var result = ProTerrainPublisher.publish(framesDir.toFile(), jobDir.toFile());
 
         assertTrue(result.isFile());
-        assertEquals("test-terrain", Files.readString(result.toPath()));
+        assertEquals("bed-terrain", Files.readString(result.toPath()));
     }
 }
