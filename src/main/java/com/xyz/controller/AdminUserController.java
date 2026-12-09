@@ -1965,6 +1965,7 @@ public class AdminUserController {
                 job.put("progress", 100);
                 job.put("outputBase", conv.get("outputBase"));
                 job.put("ascBase", conv.get("ascBase"));
+                job.put("terrainAsc", conv.get("terrainAsc"));
                 job.put("frameFiles", conv.get("frameFiles"));
                 job.put("frameCount", frameCount);
                 job.put("bbox", conv.get("bbox"));
@@ -2272,7 +2273,7 @@ public class AdminUserController {
             }
         }
 
-        File terrainAsc = new File(framesDir, "terrain.asc");
+        File terrainAsc = ProTerrainPublisher.publish(framesDir, new File(proJobsRootDir(), jobId));
         if (!frameFiles.isEmpty()) {
             File first = new File(framesDir, frameFiles.get(0));
             AscGridMetadataReader.GridInfo info = AscGridMetadataReader.read(first);
