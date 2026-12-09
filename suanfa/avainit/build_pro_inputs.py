@@ -47,6 +47,10 @@ import rasterio  # noqa: E402
 from rasterio.crs import CRS  # noqa: E402
 from rasterio.transform import Affine  # noqa: E402
 from rasterio.warp import reproject, transform_bounds, Resampling  # noqa: E402
+try:
+    from .terrain_merge import merge_primary_with_fallback  # noqa: E402
+except ImportError:
+    from terrain_merge import merge_primary_with_fallback  # noqa: E402
 
 HEADER_KEYS = {
     "ncols", "nrows", "xllcorner", "yllcorner",
@@ -146,7 +150,8 @@ def place_source_on_grid(source, out_nrows, out_ncols, left_pad, bottom_pad):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source-asc", required=True, help="手绘源区厚度场（决定目标网格）")
-    parser.add_argument("--dem", required=True, help="地形栅格（tif/tiff/asc/txt）")
+    parser.add_argument("--dem", required=True, help="本地高精度地形栅格（tif/tiff/asc/txt）")
+    parser.add_argument("--fallback-dem", default="", help="Cesium 外围补全地形（可选）")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--crs", default="EPSG:32646", help="目标坐标系（与源区 ASC 一致）")
     parser.add_argument("--flow-azimuth", type=float, default=None, help="下坡方向，正北顺时针角度（度）")
@@ -187,13 +192,20 @@ def main():
     source_x1 = xll + ncols * cellsize
     source_y1 = yll + nrows * cellsize
 
-    with rasterio.open(args.dem) as src_info:
-        src_crs = src_info.crs or dst_crs
-        dem_left, dem_bottom, dem_right, dem_top = transform_bounds(
-            src_crs, dst_crs, *src_info.bounds, densify_pts=21)
+    def dem_bounds(path):
+        with rasterio.open(path) as src_info:
+            src_crs = src_info.crs or dst_crs
+            return transform_bounds(src_crs, dst_crs, *src_info.bounds, densify_pts=21)
 
-    dem_est_cols = max(1, int(math.ceil((dem_right - dem_left) / cellsize)))
-    dem_est_rows = max(1, int(math.ceil((dem_top - dem_bottom) / cellsize)))
+    primary_left, primary_bottom, primary_right, primary_top = dem_bounds(args.dem)
+    fallback_bounds = dem_bounds(args.fallback_dem) if args.fallback_dem else None
+    available_left = min(primary_left, fallback_bounds[0]) if fallback_bounds else primary_left
+    available_bottom = min(primary_bottom, fallback_bounds[1]) if fallback_bounds else primary_bottom
+    available_right = max(primary_right, fallback_bounds[2]) if fallback_bounds else primary_right
+    available_top = max(primary_top, fallback_bounds[3]) if fallback_bounds else primary_top
+
+    dem_est_cols = max(1, int(math.ceil((available_right - available_left) / cellsize)))
+    dem_est_rows = max(1, int(math.ceil((available_top - available_bottom) / cellsize)))
     domain_strategy = choose_domain_strategy(
         dem_est_cols * dem_est_rows, args.max_domain_cells)
 
@@ -206,10 +218,10 @@ def main():
     pad_m = None
     requested_downstream_m = None
     if domain_strategy == "dem":
-        requested_x0 = dem_left
-        requested_y0 = dem_bottom
-        requested_x1 = dem_right
-        requested_y1 = dem_top
+        requested_x0 = available_left
+        requested_y0 = available_bottom
+        requested_x1 = available_right
+        requested_y1 = available_top
     else:
         pad_m = compute_directional_padding(
             span_max,
@@ -226,10 +238,10 @@ def main():
         requested_x1 = source_x1 + pad_e * cellsize
         requested_y1 = source_y1 + pad_n * cellsize
 
-    out_x0 = max(requested_x0, aligned_ceil(dem_left, xll, cellsize))
-    out_y0 = max(requested_y0, aligned_ceil(dem_bottom, yll, cellsize))
-    out_x1 = min(requested_x1, aligned_floor(dem_right, xll, cellsize))
-    out_y1 = min(requested_y1, aligned_floor(dem_top, yll, cellsize))
+    out_x0 = max(requested_x0, aligned_ceil(available_left, xll, cellsize))
+    out_y0 = max(requested_y0, aligned_ceil(available_bottom, yll, cellsize))
+    out_x1 = min(requested_x1, aligned_floor(available_right, xll, cellsize))
+    out_y1 = min(requested_y1, aligned_floor(available_top, yll, cellsize))
 
     if out_x1 <= out_x0 or out_y1 <= out_y0:
         raise ValueError("DEM 有效范围与源区计算域没有重叠")
@@ -253,38 +265,68 @@ def main():
 
     dst_transform = Affine(
         cellsize, 0.0, out_x0, 0.0, -cellsize, out_y0 + out_nrows * cellsize)
-    with rasterio.open(args.dem) as src:
-        band = src.read(1).astype(np.float64)
-        if src.nodata is not None:
-            band = np.where(band == src.nodata, np.nan, band)
-        band = np.where(np.isfinite(band), band, np.nan)
-        dem = np.full((out_nrows, out_ncols), np.nan, dtype=np.float64)
-        reproject(
-            source=band,
-            destination=dem,
-            src_transform=src.transform,
-            src_crs=src_crs,
-            dst_transform=dst_transform,
-            dst_crs=dst_crs,
-            src_nodata=np.nan,
-            dst_nodata=np.nan,
-            resampling=Resampling.bilinear,
-        )
+
+    def reproject_dem(path):
+        with rasterio.open(path) as src:
+            band = src.read(1).astype(np.float64)
+            if src.nodata is not None:
+                band = np.where(band == src.nodata, np.nan, band)
+            band = np.where(np.isfinite(band), band, np.nan)
+            output = np.full((out_nrows, out_ncols), np.nan, dtype=np.float64)
+            reproject(
+                source=band,
+                destination=output,
+                src_transform=src.transform,
+                src_crs=src.crs or dst_crs,
+                dst_transform=dst_transform,
+                dst_crs=dst_crs,
+                src_nodata=np.nan,
+                dst_nodata=np.nan,
+                resampling=Resampling.bilinear,
+            )
+            return output
+
+    primary_dem = reproject_dem(args.dem)
+    fallback_dem = reproject_dem(args.fallback_dem) if args.fallback_dem else None
+    merge_stats = {
+        "primaryUsedCells": int(np.count_nonzero(np.isfinite(primary_dem))),
+        "fallbackUsedCells": 0,
+        "filledCells": 0,
+        "verticalOffsetM": 0.0,
+        "featherCells": 0,
+    }
+
+    source_missing_primary = int(np.count_nonzero((h_pad > 0) & ~np.isfinite(primary_dem)))
+    if source_missing_primary > 0:
+        raise ValueError(
+            "本地高精度 DEM 未覆盖源区本体：源区有 %d 个格点没有有效高程；请上传覆盖源区的 DEM"
+            % source_missing_primary)
+
+    if fallback_dem is not None:
+        dem, merge_stats = merge_primary_with_fallback(
+            primary_dem, fallback_dem, feather_cells=4)
+        filled_cells = int(merge_stats.get("filledCells", 0))
+    else:
+        dem = primary_dem
+        valid = dem[np.isfinite(dem)]
+        if valid.size == 0:
+            raise ValueError("DEM 与源区范围没有重叠，或 DEM 无有效高程")
+        filled_cells = int(np.count_nonzero(~np.isfinite(dem)))
+        if filled_cells > 0:
+            from scipy.ndimage import distance_transform_edt
+            nearest = distance_transform_edt(~np.isfinite(dem),
+                                             return_distances=False, return_indices=True)
+            dem = dem[tuple(nearest)]
+        merge_stats["filledCells"] = filled_cells
 
     valid = dem[np.isfinite(dem)]
     if valid.size == 0:
-        raise ValueError("DEM 与源区范围没有重叠，或 DEM 无有效高程")
-    filled_cells = int(np.count_nonzero(~np.isfinite(dem)))
+        raise ValueError("DEM 合并后没有有效高程")
     max_filled = max(16, int(out_cells * 0.02))
     if filled_cells > max_filled:
         raise ValueError(
-            "DEM 有效覆盖不足：计算域内 %d/%d 个像元为 NoData；请提供覆盖下游的完整 DEM"
+            "DEM 有效覆盖不足：计算域内 %d/%d 个像元为 NoData；请检查本地 DEM 与 Cesium 补全范围"
             % (filled_cells, out_cells))
-    if filled_cells > 0:
-        from scipy.ndimage import distance_transform_edt
-        nearest = distance_transform_edt(~np.isfinite(dem),
-                                         return_distances=False, return_indices=True)
-        dem = dem[tuple(nearest)]
 
     domain_clipped_by_dem = (
         abs(out_x0 - requested_x0) > 0.1 or abs(out_y0 - requested_y0) > 0.1
@@ -335,6 +377,8 @@ def main():
         "requestedDownstreamM": requested_downstream_m,
         "appliedDownstreamM": applied_downstream_m,
         "domainClippedByDem": bool(domain_clipped_by_dem),
+        "fallbackProvided": bool(args.fallback_dem),
+        "terrainMerge": merge_stats,
         "crs": str(dst_crs),
         "demMin": float(np.min(dem)),
         "demMax": float(np.max(dem)),

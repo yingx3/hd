@@ -884,7 +884,7 @@ def run_simulation(job_dir, args):
         % (bucket, interval, tmax / float(max(1, max_frames - 1))))
 
     state = {"calls": 0, "written": 0, "global_max": 0.0, "last_field": None,
-             "max_field": None, "bucket": -1, "t0": time.time()}
+             "last_written": None, "max_field": None, "bucket": -1, "t0": time.time()}
 
     def write_frame(matrix):
         state["written"] += 1
@@ -892,6 +892,7 @@ def run_simulation(job_dir, args):
         matrix = np.nan_to_num(np.asarray(matrix, dtype=np.float64),
                                nan=0.0, posinf=0.0, neginf=0.0)
         # 逐格峰值场：用于调控范围与流路的相交自检
+        state["last_written"] = np.array(matrix, dtype=np.float64)
         state["max_field"] = (np.array(matrix, dtype=np.float64)
                               if state["max_field"] is None
                               else np.maximum(state["max_field"], matrix))
@@ -948,6 +949,7 @@ def run_simulation(job_dir, args):
     port_main.main(work_dir, ".", "zb", "zl", "hW", "p", output_fn=output_fn)
 
     # 保证动画收尾在最终状态
+    boundary_matrix = state.get("last_written")
     if state["last_field"] is not None and state["written"] > 0:
         tail_field = np.nan_to_num(np.asarray(state["last_field"], dtype=np.float64),
                                    nan=0.0, posinf=0.0, neginf=0.0)
@@ -958,6 +960,7 @@ def run_simulation(job_dir, args):
         state["max_field"] = (np.array(tail_field, dtype=np.float64)
                               if state["max_field"] is None
                               else np.maximum(state["max_field"], tail_field))
+        boundary_matrix = tail_field
 
     if state["written"] == 0:
         raise RuntimeError("算法未产生任何输出帧，请检查输入数据")
@@ -965,6 +968,21 @@ def run_simulation(job_dir, args):
     # 调控效果自检：范围是否落在物源区 / 泥石流流路上
     annotate_regulation_effects(terrain_applied, terrain_masks, _hS0, _hW0,
                                state["max_field"])
+
+    boundary_sides = []
+    boundary_cells = 0
+    if boundary_matrix is not None and boundary_matrix.size:
+        wet = np.asarray(boundary_matrix) > 1e-6
+        if np.any(wet):
+            sides = {
+                "north": wet[0, :],
+                "south": wet[-1, :],
+                "west": wet[:, 0],
+                "east": wet[:, -1],
+            }
+            boundary_sides = [name for name, mask in sides.items() if np.any(mask)]
+            boundary_cells = int(sum(np.count_nonzero(mask) for mask in sides.values()))
+    boundary_reached = bool(boundary_sides)
 
     meta = {
         "model": "pro",
@@ -980,6 +998,9 @@ def run_simulation(job_dir, args):
         "sourceCrs": grid["crsName"],
         "sourceCrsWkt": grid["crsWkt"],
         "globalMax": state["global_max"],
+        "boundaryReached": boundary_reached,
+        "boundarySides": boundary_sides,
+        "boundaryCells": boundary_cells,
         "frameCount": state["written"],
         "dx": dx, "dy": dy,
         "interval": interval, "tmax": tmax,

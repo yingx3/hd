@@ -3226,6 +3226,7 @@ public class AdminUserController {
     public ResponseEntity<?> prepareAvainitPro(
             @RequestParam("avainitJobId") String avainitJobId,
             @RequestParam(value = "dem", required = false) MultipartFile dem,
+            @RequestParam(value = "terrainFallback", required = false) MultipartFile terrainFallback,
             @RequestParam(value = "reuseProJobId", required = false) String reuseProJobId,
             @RequestParam(value = "sourceCrs", required = false) String sourceCrs,
             @RequestParam(value = "flowAzimuth", required = false) String flowAzimuthText,
@@ -3294,6 +3295,22 @@ public class AdminUserController {
                         .body("请上传地形 DEM，或先运行冰岩崩动力学模型以复用其灾后地形");
             }
 
+            File fallbackFile = null;
+            if (terrainFallback != null && !terrainFallback.isEmpty()) {
+                String original = terrainFallback.getOriginalFilename() == null
+                        ? "" : terrainFallback.getOriginalFilename();
+                String lower = original.toLowerCase(Locale.ROOT);
+                String ext = ".asc";
+                for (String candidate : Arrays.asList(".tif", ".tiff", ".asc", ".txt")) {
+                    if (lower.endsWith(candidate)) {
+                        ext = candidate;
+                        break;
+                    }
+                }
+                fallbackFile = new File(proJobDir, "cesium_fallback" + ext);
+                terrainFallback.transferTo(fallbackFile);
+            }
+
             String crs = (sourceCrs == null || sourceCrs.trim().isEmpty())
                     ? alphaSourceCrs : sourceCrs.trim();
             List<String> cmd = new ArrayList<>(Arrays.asList(
@@ -3303,6 +3320,10 @@ public class AdminUserController {
                     "--dem", demFile.getAbsolutePath(),
                     "--out-dir", inputsDir.getAbsolutePath(),
                     "--crs", crs));
+            if (fallbackFile != null) {
+                cmd.add("--fallback-dem");
+                cmd.add(fallbackFile.getAbsolutePath());
+            }
             double flowAzimuth = numOr(flowAzimuthText, Double.NaN);
             if (Double.isFinite(flowAzimuth)) {
                 cmd.add("--flow-azimuth");
