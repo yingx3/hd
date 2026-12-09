@@ -1,6 +1,6 @@
 import torch.nn as nn
 import torch
-import pandas as pd
+import csv
 import numpy as np
 from pathlib import Path
 from base_stem import SignalStem, PositionalEncoding
@@ -88,16 +88,42 @@ class Transformer1D(nn.Module):
         return self.fc(out)
 
 
+def load_voltage_values(csv_path):
+    with Path(csv_path).open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.reader(handle)
+        header = next(reader, None)
+        if not header:
+            raise ValueError("CSV file is empty")
+
+        voltage_index = next(
+            (index for index, name in enumerate(header) if "voltage" in name.strip().lower()),
+            len(header) - 1,
+        )
+        values = []
+        for line_number, row in enumerate(reader, start=2):
+            if voltage_index >= len(row):
+                continue
+            raw_value = row[voltage_index].strip()
+            if not raw_value:
+                continue
+            try:
+                values.append(float(raw_value))
+            except ValueError as exc:
+                raise ValueError(f"Invalid voltage value at line {line_number}: {raw_value}") from exc
+
+    if not values:
+        raise ValueError("CSV contains no valid voltage values")
+    return np.asarray(values, dtype=np.float32)
+
 def load_csv_to_model_input(csv_path, seq_len=30000):
     """
     功能：把 CSV 电压数据 → 模型输入格式 (1, 1, 30000)
-    你的 CSV 必须只有一列：Voltage_mV
+    你的 CSV 至少需要包含 Voltage_mV 列（兼容 Index/Timestamp 等辅助列）
     """
     # 1. 读取 CSV
-    df = pd.read_csv(csv_path)
+    signal = load_voltage_values(csv_path)
 
-    # 2. 取出电压列（改成你自己的列名也行）
-    signal = df['Voltage_mV'].values.astype(np.float32)
+    # 2. 归一化电压列
     signal_min = signal.min()
     signal_max = signal.max()
     if signal_max > signal_min:
