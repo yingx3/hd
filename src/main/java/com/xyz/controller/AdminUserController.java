@@ -2272,6 +2272,7 @@ public class AdminUserController {
             }
         }
 
+        File terrainAsc = new File(framesDir, "terrain.asc");
         if (!frameFiles.isEmpty()) {
             File first = new File(framesDir, frameFiles.get(0));
             AscGridMetadataReader.GridInfo info = AscGridMetadataReader.read(first);
@@ -2294,10 +2295,22 @@ public class AdminUserController {
                 meta.put("bbox", null);
                 System.err.println("Pro \u5750\u6807\u8f6c\u6362\u5931\u8d25: " + e.getMessage());
             }
+
+            if (terrainAsc.isFile()) {
+                try {
+                    AscGridMetadataReader.GridInfo terrainInfo = AscGridMetadataReader.read(terrainAsc);
+                    Object maxValue = meta.get("globalMax");
+                    double depthMax = maxValue instanceof Number ? ((Number) maxValue).doubleValue() : 0.0;
+                    AscVolumeMetadata.enrich(meta, terrainInfo, info, depthMax);
+                } catch (Exception e) {
+                    System.err.println("Pro 地形三维元数据生成失败: " + e.getMessage());
+                }
+            }
         }
 
         out.put("meta", meta);
-        out.put("bbox", meta.get("bbox"));
+        out.put("bbox", meta.get("bbox"));        out.put("terrainAsc", terrainAsc.isFile() ? out.get("ascBase") + "/terrain.asc" : null);
+
         return out;
     }
 

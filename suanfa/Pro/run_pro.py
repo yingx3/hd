@@ -864,11 +864,16 @@ def run_simulation(job_dir, args):
     os.makedirs(frames_dir, exist_ok=True)
     # 清理上次运行残留的帧
     for name in os.listdir(frames_dir):
-        if name.startswith(args.prefix + "_hflow") or name == "frames_meta.json":
+        if name.startswith(args.prefix + "_hflow") or name in ("frames_meta.json", "terrain.asc"):
             try:
                 os.remove(os.path.join(frames_dir, name))
             except OSError:
                 pass
+
+    terrain_path = os.path.join(frames_dir, "terrain.asc")
+    write_asc(terrain_path, arrays["zb"], grid)
+    terrain_min = float(np.nanmin(arrays["zb"])) if arrays["zb"].size else 0.0
+    terrain_max = float(np.nanmax(arrays["zb"])) if arrays["zb"].size else 0.0
 
     expected_calls = max(1, int(math.ceil(tmax / max(interval, 1e-6))) + 1)
     max_frames = max(1, int(args.max_frames))
@@ -983,6 +988,11 @@ def run_simulation(job_dir, args):
         "outBase": args.out_base,
         "terrainEdits": terrain_applied,
         "depthThinning": depth_thinning,
+        "terrainFile": "terrain.asc",
+        "terrainMin": terrain_min,
+        "terrainMax": terrain_max,
+        "volumeMin": terrain_min,
+        "volumeMax": terrain_max + float(state["global_max"]),
     }
     dump_json(os.path.join(frames_dir, "frames_meta.json"), meta)
     log("计算完成，共 %d 帧，最大 %s = %.4f" % (state["written"], args.field, state["global_max"]))
