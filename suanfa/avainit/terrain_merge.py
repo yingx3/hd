@@ -82,3 +82,9 @@ def merge_primary_with_fallback(primary, fallback=None, feather_cells=4):
         'verticalOffsetM': offset,
         'featherCells': int(round(feather)),
     }
+
+def resolve_terrain_bounds(primary_bounds, fallback_bounds=None):
+    """Use fallback bounds as the authoritative expanded domain when present."""
+    if fallback_bounds is not None:
+        return tuple(fallback_bounds)
+    return tuple(primary_bounds)

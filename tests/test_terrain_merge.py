@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from suanfa.avainit.terrain_merge import merge_primary_with_fallback
+from suanfa.avainit.terrain_merge import merge_primary_with_fallback, resolve_terrain_bounds
 
 
 class TerrainMergeTest(unittest.TestCase):
@@ -35,6 +35,18 @@ class TerrainMergeTest(unittest.TestCase):
         self.assertAlmostEqual(float(merged[0, 1]), 10.0)
         self.assertEqual(stats['fallbackUsedCells'], 0)
 
+class TerrainBoundsTest(unittest.TestCase):
+    def test_fallback_bounds_control_the_expanded_domain(self):
+        primary = (0.0, 0.0, 6000.0, 6000.0)
+        fallback = (1000.0, 1000.0, 5000.0, 5000.0)
+        self.assertEqual(
+            resolve_terrain_bounds(primary, fallback),
+            fallback,
+        )
+
+    def test_primary_bounds_are_used_without_fallback(self):
+        primary = (0.0, 0.0, 6000.0, 6000.0)
+        self.assertEqual(resolve_terrain_bounds(primary, None), primary)
 
 if __name__ == '__main__':
     unittest.main()

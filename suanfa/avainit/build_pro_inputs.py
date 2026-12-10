@@ -48,9 +48,9 @@ from rasterio.crs import CRS  # noqa: E402
 from rasterio.transform import Affine  # noqa: E402
 from rasterio.warp import reproject, transform_bounds, Resampling  # noqa: E402
 try:
-    from .terrain_merge import merge_primary_with_fallback  # noqa: E402
+    from .terrain_merge import merge_primary_with_fallback, resolve_terrain_bounds  # noqa: E402
 except ImportError:
-    from terrain_merge import merge_primary_with_fallback  # noqa: E402
+    from terrain_merge import merge_primary_with_fallback, resolve_terrain_bounds  # noqa: E402
 
 HEADER_KEYS = {
     "ncols", "nrows", "xllcorner", "yllcorner",
@@ -197,12 +197,10 @@ def main():
             src_crs = src_info.crs or dst_crs
             return transform_bounds(src_crs, dst_crs, *src_info.bounds, densify_pts=21)
 
-    primary_left, primary_bottom, primary_right, primary_top = dem_bounds(args.dem)
+    primary_bounds = dem_bounds(args.dem)
     fallback_bounds = dem_bounds(args.fallback_dem) if args.fallback_dem else None
-    available_left = min(primary_left, fallback_bounds[0]) if fallback_bounds else primary_left
-    available_bottom = min(primary_bottom, fallback_bounds[1]) if fallback_bounds else primary_bottom
-    available_right = max(primary_right, fallback_bounds[2]) if fallback_bounds else primary_right
-    available_top = max(primary_top, fallback_bounds[3]) if fallback_bounds else primary_top
+    available_left, available_bottom, available_right, available_top = resolve_terrain_bounds(
+        primary_bounds, fallback_bounds)
 
     dem_est_cols = max(1, int(math.ceil((available_right - available_left) / cellsize)))
     dem_est_rows = max(1, int(math.ceil((available_top - available_bottom) / cellsize)))
