@@ -76,6 +76,9 @@ public class AdminUserController {
     @Value("${app.inference-script:E:/Projects/ZHLXT/demo/src/assets/src/inference.py}")
     private String inferenceScript;
 
+    @Value("${app.gbm-single-script:E:/Projects/ZHLXT/demo/src/assets/src/single_inference.py}")
+    private String gbmSingleScript;
+
     @Value("${app.transformer-script:E:/Projects/ZHLXT/算法/dzd/scripts/transformer1d.py}")
     private String transformerScript;
 
@@ -1058,6 +1061,10 @@ public class AdminUserController {
                 resp.put("status", "ok");
                 resp.put("geojson", geojson);
                 resp.put("folder", folder);
+                String breaksJson = extractSentinel(pr.output, "BREAKS_JSON=");
+                if (!breaksJson.isEmpty()) {
+                    resp.put("breaks", OBJECT_MAPPER.readValue(breaksJson, new TypeReference<List<Double>>() {}));
+                }
                 return ResponseEntity.ok(resp);
             }
 
@@ -1068,6 +1075,30 @@ public class AdminUserController {
     }
 
 
+    @PostMapping("/gbm_single")
+    public ResponseEntity<?> predictSingleBasin(@RequestBody Map<String, Object> body) {
+        try {
+            if (!(body.get("features") instanceof Map)) {
+                return ResponseEntity.badRequest().body("缺少单流域特征参数");
+            }
+            String payload = "base64:" + Base64.getEncoder().encodeToString(OBJECT_MAPPER.writeValueAsBytes(body));
+            synchronized (GBM_INFERENCE_LOCK) {
+                ProcessResult pr = runProcess(
+                        Arrays.asList(pythonExe, gbmSingleScript, payload),
+                        null, processTimeoutSeconds, "[GBM-single] ", StandardCharsets.UTF_8);
+                String json = extractSentinel(pr.output, "SINGLE_RESULT_JSON=");
+                if (pr.exitCode != 0 || json.isEmpty()) {
+                    return ResponseEntity.internalServerError()
+                            .body("单流域推理失败：" + tailOf(pr.output, 800));
+                }
+                return ResponseEntity.ok(OBJECT_MAPPER.readValue(
+                        json, new TypeReference<Map<String, Object>>() {}));
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.internalServerError().body("Error: " + e.getMessage());
+        }
+    }
     @PostMapping(value = "/gully_damming", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> runGullyDamming(
             @RequestParam("files") MultipartFile[] files,
