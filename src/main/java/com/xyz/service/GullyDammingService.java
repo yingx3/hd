@@ -101,6 +101,20 @@ public class GullyDammingService {
             typeBuilder.add("haz_label", String.class);
             typeBuilder.add("cf_stat", String.class);
             typeBuilder.add("cf_threshold", Double.class);
+            typeBuilder.add("sample_id", String.class);
+            typeBuilder.add("basin_code", String.class);
+            typeBuilder.add("v4_id", String.class);
+            typeBuilder.add("gully_name", String.class);
+            typeBuilder.add("receiver", String.class);
+            typeBuilder.add("Qm", Double.class);
+            typeBuilder.add("Bm", Double.class);
+            typeBuilder.add("Qb", Double.class);
+            typeBuilder.add("Bb", Double.class);
+            typeBuilder.add("theta_deg", Double.class);
+            typeBuilder.add("FR", Double.class);
+            typeBuilder.add("CF", Double.class);
+            typeBuilder.add("K_ratio", Double.class);
+            typeBuilder.add("is_dam", String.class);
             SimpleFeatureType resultType = typeBuilder.buildFeatureType();
             SimpleFeatureBuilder resultBuilder = new SimpleFeatureBuilder(resultType);
             DefaultFeatureCollection resultCollection = new DefaultFeatureCollection();
@@ -134,7 +148,22 @@ public class GullyDammingService {
                     }
                     String levelKey = String.valueOf(calculation.get("hazKey"));
                     levels.put(levelKey, ((Number) levels.getOrDefault(levelKey, 0)).intValue() + 1);
-                    collector.add(geometry, hazLabel, cfStat, cfThreshold);
+                    collector.add(
+                            geometry, hazLabel, cfStat, cfThreshold,
+                            text(feature, "sample_id", "sampleId"),
+                            text(feature, "basin_code", "basinCode"),
+                            text(feature, "v4_id", "v4Id"),
+                            text(feature, "dis_name", "name"),
+                            text(feature, "receiver", "main_river"),
+                            number(feature, "Qm", "qm"),
+                            number(feature, "Bm", "bm"),
+                            number(feature, "Qb", "qb"),
+                            number(feature, "Bb", "bb"),
+                            number(feature, "theta_deg", "theta", "th"),
+                            number(calculation, "FR"),
+                            number(calculation, "CF"),
+                            number(calculation, "K_ratio"),
+                            text(calculation, "is_dam"));
                 }
             }
 
@@ -258,7 +287,27 @@ public class GullyDammingService {
         result.put("hazKey", hazKey);
         result.put("hazLabel", hazLabel);
         result.put("cfStat", dam ? "可能堵江" : "未达堵江阈值");
+        result.put("FR", fr);
+        result.put("CF", cf);
+        result.put("K_ratio", Math.exp(cfThreshold - cf));
+        result.put("is_dam", dam ? "是" : "否");
         return result;
+    }
+
+    private Double number(Map<String, Object> values, String key) {
+        Object value = values == null ? null : values.get(key);
+        if (value instanceof Number number) return number.doubleValue();
+        try {
+            double parsed = Double.parseDouble(String.valueOf(value));
+            return Double.isFinite(parsed) ? parsed : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private String text(Map<String, Object> values, String key) {
+        Object value = values == null ? null : values.get(key);
+        return value == null ? "" : String.valueOf(value);
     }
 
     private String aLevel(SimpleFeature feature) {
@@ -341,11 +390,29 @@ public class GullyDammingService {
             this.collection = collection;
         }
 
-        private void add(Geometry geometry, String hazLabel, String cfStat, double threshold) {
+        private void add(Geometry geometry, String hazLabel, String cfStat, double threshold,
+                           String sampleId, String basinCode, String v4Id,
+                           String gullyName, String receiver,
+                           Double qm, Double bm, Double qb, Double bb, Double theta,
+                           Double fr, Double cf, Double kRatio, String isDam) {
             builder.add(geometry);
             builder.add(hazLabel);
             builder.add(cfStat);
             builder.add(threshold);
+            builder.add(sampleId);
+            builder.add(basinCode);
+            builder.add(v4Id);
+            builder.add(gullyName);
+            builder.add(receiver);
+            builder.add(qm);
+            builder.add(bm);
+            builder.add(qb);
+            builder.add(bb);
+            builder.add(theta);
+            builder.add(fr);
+            builder.add(cf);
+            builder.add(kRatio);
+            builder.add(isDam);
             collection.add(builder.buildFeature(null));
         }
     }
