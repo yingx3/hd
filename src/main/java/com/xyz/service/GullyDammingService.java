@@ -33,6 +33,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -47,6 +49,7 @@ public class GullyDammingService {
                                    double cfThreshold,
                                    double gammaB,
                                    double gammaM,
+                                   Map<String, String> basinALevels,
                                    File projectRoot) throws Exception {
         if (files == null || files.length == 0) {
             throw new IllegalArgumentException("没有上传文件");
@@ -115,6 +118,8 @@ public class GullyDammingService {
             typeBuilder.add("CF", Double.class);
             typeBuilder.add("K_ratio", Double.class);
             typeBuilder.add("is_dam", String.class);
+            typeBuilder.add("a_lvl", String.class);
+            typeBuilder.add("b_lvl", String.class);
             SimpleFeatureType resultType = typeBuilder.buildFeatureType();
             SimpleFeatureBuilder resultBuilder = new SimpleFeatureBuilder(resultType);
             DefaultFeatureCollection resultCollection = new DefaultFeatureCollection();
@@ -136,7 +141,7 @@ public class GullyDammingService {
                     SimpleFeature feature = features.next();
                     total++;
                     Geometry geometry = (Geometry) feature.getDefaultGeometry();
-                    Map<String, Object> calculation = calculate(feature, cfThreshold, gammaB, gammaM);
+                    Map<String, Object> calculation = calculate(feature, cfThreshold, gammaB, gammaM, basinALevels);
                     boolean ok = Boolean.TRUE.equals(calculation.get("computed"));
                     String hazLabel = String.valueOf(calculation.get("hazLabel"));
                     String cfStat = String.valueOf(calculation.get("cfStat"));
@@ -163,7 +168,9 @@ public class GullyDammingService {
                             number(calculation, "FR"),
                             number(calculation, "CF"),
                             number(calculation, "K_ratio"),
-                            text(calculation, "is_dam"));
+                            text(calculation, "is_dam"),
+                            text(calculation, "aLevel"),
+                            text(calculation, "bLevel"));
                 }
             }
 
@@ -242,7 +249,8 @@ public class GullyDammingService {
     private Map<String, Object> calculate(SimpleFeature feature,
                                           double cfThreshold,
                                           double defaultGammaB,
-                                          double defaultGammaM) {
+                                          double defaultGammaM,
+                                          Map<String, String> basinALevels) {
         Map<String, Object> result = new LinkedHashMap<>();
         Double qm = number(feature, "Qm", "主河流量Qm_m3s", "qm");
         Double bm = number(feature, "Bm", "主河宽度Bm_m", "bm");
@@ -274,7 +282,7 @@ public class GullyDammingService {
         double cf = Math.log(fr) + angleTerm + densityTerm;
         boolean dam = cf < cfThreshold;
         String bLevel = bLevel(cf, cfThreshold);
-        String aLevel = aLevel(feature);
+        String aLevel = aLevel(feature, basinALevels);
         String hazKey = hazard(bLevel, aLevel);
         String hazLabel = switch (hazKey) {
             case "I" -> "Ⅰ级 高";
@@ -287,6 +295,8 @@ public class GullyDammingService {
         result.put("hazKey", hazKey);
         result.put("hazLabel", hazLabel);
         result.put("cfStat", dam ? "可能堵江" : "未达堵江阈值");
+        result.put("aLevel", aLevel);
+        result.put("bLevel", bLevel);
         result.put("FR", fr);
         result.put("CF", cf);
         result.put("K_ratio", Math.exp(cfThreshold - cf));
@@ -310,15 +320,45 @@ public class GullyDammingService {
         return value == null ? "" : String.valueOf(value);
     }
 
-    private String aLevel(SimpleFeature feature) {
+    private String aLevel(SimpleFeature feature, Map<String, String> basinALevels) {
+        String parentCode = text(feature, "basin_code", "v4_id", "v4Id", "parent_code");
+        String dynamicLevel = basinALevelForCode(basinALevels, parentCode);
+        if (dynamicLevel != null && !dynamicLevel.isBlank()) return normalizeALevel(dynamicLevel);
         String level = text(feature, "grade_A", "准则层A级_发生条件");
-        if (level.isBlank()) {
-            String source = text(feature, "src_level");
-            if ("极高".equals(source)) return "A1";
-            if ("高".equals(source)) return "A2";
-            return "A3";
+        if (!level.isBlank()) return normalizeALevel(level);
+        String source = text(feature, "src_level");
+        if ("极高".equals(source)) return "A1";
+        if ("高".equals(source)) return "A2";
+        return "A3";
+    }
+
+    private String basinALevelForCode(Map<String, String> basinALevels, String basinCode) {
+        if (basinALevels == null || basinALevels.isEmpty() || basinCode == null || basinCode.isBlank()) return "";
+        String direct = basinALevels.get(basinCode);
+        if (direct != null && !direct.isBlank()) return direct;
+        String canonical = canonicalBasinCode(basinCode);
+        for (Map.Entry<String, String> entry : basinALevels.entrySet()) {
+            if (canonical.equals(canonicalBasinCode(entry.getKey()))) return entry.getValue();
         }
-        return "A1*".equals(level) || "A0".equals(level) ? "A1" : level;
+        return "";
+    }
+
+    private String canonicalBasinCode(String value) {
+        String raw = String.valueOf(value == null ? "" : value).trim();
+        Matcher matcher = Pattern.compile("\\d+").matcher(raw);
+        String last = "";
+        while (matcher.find()) last = matcher.group();
+        if (!last.isEmpty()) return String.valueOf(Long.parseLong(last));
+        return raw.toUpperCase(Locale.ROOT);
+    }
+
+    private String normalizeALevel(String value) {
+        String level = String.valueOf(value == null ? "" : value).trim().toUpperCase(Locale.ROOT);
+        if ("A1*".equals(level) || "A0".equals(level)) return "A1";
+        if ("A1".equals(level) || "A2".equals(level) || "A3".equals(level)) return level;
+        if ("极高".equals(level)) return "A1";
+        if ("高".equals(level)) return "A2";
+        return "A3";
     }
 
     private String bLevel(double cf, double threshold) {
@@ -394,7 +434,7 @@ public class GullyDammingService {
                            String sampleId, String basinCode, String v4Id,
                            String gullyName, String receiver,
                            Double qm, Double bm, Double qb, Double bb, Double theta,
-                           Double fr, Double cf, Double kRatio, String isDam) {
+                           Double fr, Double cf, Double kRatio, String isDam, String aLevel, String bLevel) {
             builder.add(geometry);
             builder.add(hazLabel);
             builder.add(cfStat);
@@ -413,6 +453,8 @@ public class GullyDammingService {
             builder.add(cf);
             builder.add(kRatio);
             builder.add(isDam);
+            builder.add(aLevel);
+            builder.add(bLevel);
             collection.add(builder.buildFeature(null));
         }
     }

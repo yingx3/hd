@@ -1104,10 +1104,16 @@ public class AdminUserController {
             @RequestParam("files") MultipartFile[] files,
             @RequestParam(value = "cfThreshold", defaultValue = "-8.572") double cfThreshold,
             @RequestParam(value = "gammaB", defaultValue = "2.1") double gammaB,
-            @RequestParam(value = "gammaM", defaultValue = "1.0") double gammaM) {
+            @RequestParam(value = "gammaM", defaultValue = "1.0") double gammaM,
+            @RequestParam(value = "basinALevels", required = false) String basinALevelsJson) {
         try {
+            Map<String, String> basinALevels = new HashMap<>();
+            if (basinALevelsJson != null && !basinALevelsJson.trim().isEmpty()) {
+                basinALevels = OBJECT_MAPPER.readValue(
+                        basinALevelsJson, new TypeReference<Map<String, String>>() {});
+            }
             Map<String, Object> result = gullyDammingService.run(
-                    files, cfThreshold, gammaB, gammaM, new File(projectRoot));
+                    files, cfThreshold, gammaB, gammaM, basinALevels, new File(projectRoot));
             return ResponseEntity.ok(result);
         } catch (IllegalArgumentException e) {
             Map<String, Object> error = new LinkedHashMap<>();
@@ -2341,7 +2347,8 @@ public class AdminUserController {
         }
 
         out.put("meta", meta);
-        out.put("bbox", meta.get("bbox"));        out.put("terrainAsc", terrainAsc.isFile() ? out.get("ascBase") + "/terrain.asc" : null);
+        out.put("bbox", meta.get("bbox"));
+        out.put("terrainAsc", terrainAsc.isFile() ? out.get("ascBase") + "/terrain.asc" : null);
 
         return out;
     }
