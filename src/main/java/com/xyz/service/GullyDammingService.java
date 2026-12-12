@@ -321,7 +321,7 @@ public class GullyDammingService {
     }
 
     private String aLevel(SimpleFeature feature, Map<String, String> basinALevels) {
-        String parentCode = text(feature, "basin_code", "v4_id", "v4Id", "parent_code");
+        String parentCode = text(feature, "v4_id", "v4Id", "parent_code", "basin_code", "basinCode");
         String dynamicLevel = basinALevelForCode(basinALevels, parentCode);
         if (dynamicLevel != null && !dynamicLevel.isBlank()) return normalizeALevel(dynamicLevel);
         String level = text(feature, "grade_A", "准则层A级_发生条件");
