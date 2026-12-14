@@ -27,4 +27,17 @@ class ProTerrainPublisherTest {
         assertTrue(result.isFile());
         assertEquals("bed-terrain", Files.readString(result.toPath()));
     }
+
+    @Test
+    void publishesLegacyTxtBedTerrainForRegulationJobs() throws Exception {
+        Path jobDir = Files.createDirectory(tempDir.resolve("legacy-job"));
+        Path inputDir = Files.createDirectory(jobDir.resolve("inputs"));
+        Path framesDir = Files.createDirectory(tempDir.resolve("legacy-frames"));
+        Files.writeString(inputDir.resolve("zl.txt"), "legacy-bed-terrain");
+
+        var result = ProTerrainPublisher.publish(framesDir.toFile(), jobDir.toFile());
+
+        assertTrue(result.isFile());
+        assertEquals("legacy-bed-terrain", Files.readString(result.toPath()));
+    }
 }
