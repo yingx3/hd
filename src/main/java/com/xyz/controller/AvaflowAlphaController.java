@@ -524,18 +524,6 @@ public class AvaflowAlphaController {
             }
             meta.put("globalMin", hasValue ? globalMin : 0.0);
             meta.put("globalMax", hasValue ? globalMax : 0.0);
-            if (terrainAsc.isFile()) {
-                try {
-                    AscGridMetadataReader.GridInfo terrainInfo = AscGridMetadataReader.read(terrainAsc);
-                    AscGridMetadataReader.GridInfo flowInfo = AscGridMetadataReader.read(files[0]);
-                    Object maxValue = meta.get("globalMax");
-                    double depthMax = maxValue instanceof Number ? ((Number) maxValue).doubleValue() : 0.0;
-                    AscVolumeMetadata.enrich(meta, terrainInfo, flowInfo, depthMax);
-                } catch (Exception e) {
-                    System.err.println("avaflow_alpha 历史地形三维元数据生成失败 " + jobId + ": " + e.getMessage());
-                }
-            }
-
             history.put("jobId", jobId);
             history.put("model", "avaflow_alpha");
             history.put("createdAtEpoch", createdEpochOf(jobId, jobDir));
@@ -547,6 +535,16 @@ public class AvaflowAlphaController {
                 OBJECT_MAPPER.writeValue(historyFile, history);
             } catch (Exception ignored) {
                 // 缓存写失败不影响本次回放
+            }
+        }
+
+        // 旧版本写入的 history_meta.json 可能缺少三维渲染所需的地形范围；
+        // 每次读取历史时按当前 frames/terrain.asc 重新补齐，保证实时与历史回放走同一渲染链路。
+        if (terrainAsc.isFile()) {
+            try {
+                enrichAlphaTerrainMetadata(meta, terrainAsc, files[0]);
+            } catch (Exception e) {
+                System.err.println("avaflow_alpha 历史地形三维元数据生成失败 " + jobId + ": " + e.getMessage());
             }
         }
 
@@ -632,6 +630,19 @@ public class AvaflowAlphaController {
             Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
         }
         return target;
+    }
+
+    static void enrichAlphaTerrainMetadata(Map<String, Object> meta, File terrainAsc, File firstFrame)
+            throws Exception {
+        if (meta == null || terrainAsc == null || firstFrame == null
+                || !terrainAsc.isFile() || !firstFrame.isFile()) {
+            return;
+        }
+        AscGridMetadataReader.GridInfo terrainInfo = AscGridMetadataReader.read(terrainAsc);
+        AscGridMetadataReader.GridInfo flowInfo = AscGridMetadataReader.read(firstFrame);
+        Object maxValue = meta.get("globalMax");
+        double depthMax = maxValue instanceof Number ? ((Number) maxValue).doubleValue() : 0.0;
+        AscVolumeMetadata.enrich(meta, terrainInfo, flowInfo, depthMax);
     }
     private Map<String, Object> prepareAlphaFrames(File asciiDir, String jobId) throws IOException {
         Map<String, Object> out = new LinkedHashMap<>();
