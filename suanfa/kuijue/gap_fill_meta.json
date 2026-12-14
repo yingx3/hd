@@ -1,0 +1,95 @@
+{
+  "method": "sedongpu_chain_gap_fill_v1",
+  "frames": [
+    {
+      "time": 12,
+      "stage": "泥石流运动",
+      "method": "advect_decay_plus_lake_growth",
+      "alpha": 0.13333333333333333,
+      "volume_m3": 16659523.870441694,
+      "max_depth_m": 70.05897989360865,
+      "max_velocity_mps": 27.927208101539403
+    },
+    {
+      "time": 15,
+      "stage": "泥石流运动",
+      "method": "advect_decay_plus_lake_growth",
+      "alpha": 0.3333333333333333,
+      "volume_m3": 11785136.99578548,
+      "max_depth_m": 43.796576475563526,
+      "max_velocity_mps": 21.58773953525496
+    },
+    {
+      "time": 18,
+      "stage": "泥石流运动",
+      "method": "advect_decay_plus_lake_growth",
+      "alpha": 0.5333333333333333,
+      "volume_m3": 7559345.687484527,
+      "max_depth_m": 35.004742456058935,
+      "max_velocity_mps": 15.136088098639414
+    },
+    {
+      "time": 21,
+      "stage": "泥石流运动",
+      "method": "advect_decay_plus_lake_growth",
+      "alpha": 0.7333333333333333,
+      "volume_m3": 3882927.6465104106,
+      "max_depth_m": 47.19801288888888,
+      "max_velocity_mps": 8.62779815215257
+    },
+    {
+      "time": 24,
+      "stage": "泥石流运动",
+      "method": "advect_decay_plus_lake_growth",
+      "alpha": 0.9333333333333333,
+      "volume_m3": 1560255.1260471914,
+      "max_depth_m": 76.45297955555556,
+      "max_velocity_mps": 2.1495363116372377
+    },
+    {
+      "time": 45,
+      "stage": "堰塞湖形成",
+      "method": "linear_bracket_interpolation",
+      "alpha": 0.3076923076923077,
+      "volume_m3": 2011607.6488647487,
+      "max_depth_m": 91.2385,
+      "max_velocity_mps": 1.2302584615543841
+    },
+    {
+      "time": 65,
+      "stage": "堰塞湖形成",
+      "method": "linear_bracket_interpolation",
+      "alpha": 0.6153846153846154,
+      "volume_m3": 2800570.196815117,
+      "max_depth_m": 94.7121,
+      "max_velocity_mps": 1.205686153846154
+    },
+    {
+      "time": 120,
+      "stage": "堰塞湖形成",
+      "method": "linear_bracket_interpolation",
+      "alpha": 0.5,
+      "volume_m3": 15775417.036288787,
+      "max_depth_m": 128.73355,
+      "max_velocity_mps": 0.97962
+    },
+    {
+      "time": 175,
+      "stage": "堰塞湖形成",
+      "method": "linear_bracket_interpolation",
+      "alpha": 0.5,
+      "volume_m3": 42844159.64532752,
+      "max_depth_m": 170.49200000000002,
+      "max_velocity_mps": 0.5472455
+    },
+    {
+      "time": 225,
+      "stage": "堰塞湖形成",
+      "method": "linear_bracket_interpolation",
+      "alpha": 0.45454545454545453,
+      "volume_m3": 69850433.10930604,
+      "max_depth_m": 188.68554545454543,
+      "max_velocity_mps": 0.8416636363636364
+    }
+  ]
+}
