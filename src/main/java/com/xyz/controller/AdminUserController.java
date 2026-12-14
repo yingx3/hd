@@ -79,6 +79,9 @@ public class AdminUserController {
     @Value("${app.gbm-single-script:E:/Projects/ZHLXT/demo/src/assets/src/single_inference.py}")
     private String gbmSingleScript;
 
+    @Value("${app.kuijue-terrain-script:E:/Projects/ZHLXT/backend/hd-mao_0322/scripts/kuijue_prepare_terrain.py}")
+    private String kuijueTerrainScript;
+
     @Value("${app.transformer-script:E:/Projects/ZHLXT/算法/dzd/scripts/transformer1d.py}")
     private String transformerScript;
 
@@ -1447,6 +1450,29 @@ public class AdminUserController {
                 maxLat = Math.max(maxLat, dst[1]);
             }
 
+            File terrainInput = new File(dir, "terrain_input.tif");
+            try (InputStream input = dem.getInputStream()) {
+                Files.copy(input, terrainInput.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            File terrainAsc = new File(dir, "terrain.asc");
+            ProcessResult terrainRun = runProcess(
+                    Arrays.asList(pythonExe, kuijueTerrainScript,
+                            "--dem", terrainInput.getAbsolutePath(),
+                            "--frames-meta", metaFile.getAbsolutePath(),
+                            "--output", terrainAsc.getAbsolutePath()),
+                    new File(projectRoot), processTimeoutSeconds, "[kuijue-terrain] ", StandardCharsets.UTF_8);
+            String terrainJson = extractSentinel(terrainRun.output, "TERRAIN_JSON=");
+            if (terrainRun.exitCode != 0 || terrainJson.isEmpty() || !terrainAsc.isFile()) {
+                return ResponseEntity.internalServerError().body(
+                        "溃决洪水地形栅格准备失败：" + tailOf(terrainRun.output, 800));
+            }
+            Map<String, Object> terrainInfo = OBJECT_MAPPER.readValue(
+                    terrainJson, new TypeReference<Map<String, Object>>() {});
+            double terrainMin = numOr(terrainInfo.get("terrainMin"), Double.NaN);
+            double terrainMax = numOr(terrainInfo.get("terrainMax"), Double.NaN);
+            if (!Double.isFinite(terrainMin) || !Double.isFinite(terrainMax)) {
+                return ResponseEntity.internalServerError().body("溃决洪水地形高程范围计算失败");
+            }
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("demName", dem.getOriginalFilename());
             params.put("demSize", dem.getSize());
@@ -1470,6 +1496,11 @@ public class AdminUserController {
             meta.put("offsetEastM", offsetEast);
             meta.put("offsetNorthM", offsetNorth);
             meta.put("globalMax", numOr(frameMeta.get("globalMax"), 1.0));
+            meta.put("terrainMin", terrainMin);
+            meta.put("terrainMax", terrainMax);
+            meta.put("terrainFile", "terrain.asc");
+            meta.put("volumeMin", terrainMin);
+            meta.put("volumeMax", terrainMax + numOr(frameMeta.get("globalMax"), 1.0));
             meta.put("centerLon", (minLon + maxLon) / 2.0);
             meta.put("centerLat", (minLat + maxLat) / 2.0);
             meta.put("frameLabels", frameMeta.get("frameTimes"));
@@ -1480,6 +1511,7 @@ public class AdminUserController {
             response.put("model", "kuijue");
             response.put("params", params);
             response.put("ascBase", "/testapi/admin/user/kuijue_frames");
+            response.put("terrainAsc", "/testapi/admin/user/kuijue_frames/terrain.asc");
             response.put("frameFiles", frameFiles);
             response.put("frameCount", frameFiles.size());
             response.put("bbox", Arrays.asList(minLon, minLat, maxLon, maxLat));
@@ -1493,7 +1525,7 @@ public class AdminUserController {
 
     @GetMapping("/kuijue_frames/{fileName:.+}")
     public ResponseEntity<?> getKuijueFrame(@PathVariable String fileName) {
-        if (fileName == null || !fileName.matches("Depth\\d+\\.txt")) {
+        if (fileName == null || !fileName.matches("(Depth\\d+\\.txt|terrain\\.asc)")) {
             return ResponseEntity.badRequest().body("非法帧文件名");
         }
         try {
