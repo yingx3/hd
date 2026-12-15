@@ -205,99 +205,64 @@ public class AdminUserController {
     @Value("${app.pro.source-crs:EPSG:32647}")
     private String proSourceCrs;
 
+    private static final Object TRIGRS_RUN_LOCK = new Object();
+
     @PostMapping("/fx")
-    public String fxmodelparam(@RequestBody FormData formData) throws  Exception {
-        // 获取表单数据
-//        System.out.println(formData);
-        String name = formData.getName();
-        List<String> time = formData.getTime();
-        String rsl = formData.getRsl();
+    public String fxmodelparam(@RequestBody FormData formData) throws Exception {
+        if (formData == null) {
+            return "ERROR:请求参数为空";
+        }
+        List<String> times = formData.getTime();
+        if (times == null || times.isEmpty()) {
+            return "ERROR:请至少选择一个预测时间";
+        }
         String color = formData.getColor();
+        if (color == null || color.trim().isEmpty()) {
+            color = "dangerLevel";
+        }
+        String rsl = formData.getRsl();
         String depth = formData.getDepth();
         String zmax = formData.getZmax();
         String diffus = formData.getDiffus();
         String ksat = formData.getKsat();
-//        System.out.println(time.get(0));
         System.out.println("接收数据成功！");
-        ArrayList<String> nums_n = new ArrayList<>();
 
-        // 批量执行多时间段（3、6、12、24h等）
-        // pid -> 该进程对应的预测时段：结果图名称必须与本进程的时段一致，避免多时段并行时全部标成同一时段
-        Map<String, String> pidTimeMap = new LinkedHashMap<>();
-        for(int i=0;i<time.size();i++){
-            int nums=time.size();
-            String x = TRIGRS(projectRoot, time.get(i),rsl,depth,diffus,ksat,zmax,color,nums);
-            nums_n.add(x);
-            pidTimeMap.put(x, time.get(i));
-        }
-        Set<String> processedPids = new HashSet<>();
-        Set<String> p_name = new HashSet<>();
-        //检测exe执行完毕后生成相应的小时图
-        // 等待各时段的 TRIGRS 进程结束，并为已结束的进程生成对应结果图
-        long waitDeadline = System.currentTimeMillis() + Math.max(60000L, processTimeoutSeconds * 1000L);
-        for (int i = 0; i < time.size(); i++) {
-            boolean allPidsFinished = false;
-            while (!allPidsFinished) {
-                allPidsFinished = true;
-                if (checkAndExecute(projectRoot, nums_n, color, pidTimeMap, processedPids, p_name)) {
-                    break;
+        List<String> images = new ArrayList<>();
+        synchronized (TRIGRS_RUN_LOCK) {
+            for (String slotTime : times) {
+                if (slotTime == null || slotTime.trim().isEmpty()) {
+                    continue;
                 }
-                for (String pid : nums_n) {
-                    if (isPidRunning(pid)) {
-                        allPidsFinished = false;
-                        break;
+                try {
+                    TRIGRS(projectRoot, slotTime, rsl, depth, diffus, ksat, zmax, color,
+                            times.size(), processTimeoutSeconds);
+                    String imageName = GrayscaleImageGenerator(projectRoot, color, slotTime);
+                    if (imageName != null && !imageName.trim().isEmpty()) {
+                        images.add(imageName);
+                        System.out.println("[风险源模型] 时段 " + slotTime + " 结果图生成成功: " + imageName);
+                    } else {
+                        System.out.println("[风险源模型] 结果图生成失败（时段 " + slotTime + "）");
                     }
+                } catch (Exception e) {
+                    System.out.println("[风险源模型] 时段 " + slotTime + " 执行失败: " + e);
+                    e.printStackTrace();
                 }
-                // 保护：进程长时间未结束（或 PID 判定异常）时不再无限等待，避免前端一直拿不到结果
-                if (System.currentTimeMillis() > waitDeadline) {
-                    System.out.println("[风险源模型] 等待 TRIGRS 结束超时（" + processTimeoutSeconds + "s），停止等待");
-                    break;
-                }
-                if (!allPidsFinished) {
-                    try {
-                        Thread.sleep(1000);
-                    } catch (InterruptedException e) {
-                        e.printStackTrace();
-                    }
-                }
+                System.out.println("completed for time: " + slotTime);
             }
-            System.out.println("completed for time: " + time.get(i));
         }
 
         System.out.println("模型执行完毕");
-        // 将 Set 转换为 List
-        List<String> list = new ArrayList<>(p_name);
-        if (list.isEmpty()) {
+        if (images.isEmpty()) {
             System.out.println("[风险源模型] 未生成任何结果图，请查看上方异常堆栈");
             return "ERROR:结果图生成失败，请查看后端日志";
         }
-        // 按用户勾选的时段顺序输出结果图，前端依次取图时不会错位
-        if (time != null && !time.isEmpty()) {
-            List<String> ordered = new ArrayList<>();
-            for (String t : time) {
-                String suffix = "_" + safeName(t) + ".png";
-                for (Iterator<String> it = list.iterator(); it.hasNext(); ) {
-                    String imgName = it.next();
-                    if (imgName.endsWith(suffix)) {
-                        ordered.add(imgName);
-                        it.remove();
-                        break;
-                    }
-                }
-            }
-            ordered.addAll(list); // 名称中不含时段（灰度/红绿蓝等色带）时保持原有顺序
-            list = ordered;
-        }
-//        System.out.println(list.get(0));
-        // 构建返回结果（保持前端正则解析兼容：左下经度/纬度 + 图片名称N）
+
         StringBuilder resp = new StringBuilder();
         resp.append("左下经度:97.50895326289057,左下纬度:31.04328676214011,右上经度:97.6075307037595,右上纬度:31.17971326461056");
-        for (int idx = 0; idx < list.size(); idx++) {
-            resp.append(",图片名称").append(idx + 1).append(":").append(list.get(idx));
+        for (int idx = 0; idx < images.size(); idx++) {
+            resp.append(",图片名称").append(idx + 1).append(":").append(images.get(idx));
         }
         return resp.toString();
-//        return "左下经度:" + z[1] + ", 左下纬度:" + z[0] + ", 右上经度:" + z[3] + ", 右上纬度:" + z[2]+",图片名称："+z[4];
-//        return "左下经度:" +  "97.50895326289057"+ ",左下纬度:" + "31.04328676214011" + ",右上经度:" + "97.6075307037595" + ",右上纬度:" + "31.17971326461056"+",图片名称:"+"dangerLevel_20250121_161228_914.png";
     }
     // }
 //自定义formdata类型
@@ -375,185 +340,142 @@ public class AdminUserController {
     }
 
     //生成风险txt文件
-    public static String TRIGRS(String projectRoot,String time,String rsl,String depth,String diffus,String ksat,String zmax,String color,int nums) throws IOException, InterruptedException {
+    public static String TRIGRS(String projectRoot, String time, String rsl, String depth,
+                                String diffus, String ksat, String zmax, String color,
+                                int nums, long timeoutSeconds) throws IOException, InterruptedException {
+        Path projectDir = Paths.get(projectRoot);
+        Path basePath = resolveTrigrsBaseline(projectDir);
+        Path inputPath = projectDir.resolve("tr_in.txt");
+        Path resultPath = projectDir.resolve("data/result/TRfs_min_tutorial_1.txt");
+        Files.createDirectories(resultPath.getParent());
+        prepareTrigrsInput(basePath, inputPath, time, rsl, depth, diffus, ksat, zmax);
+        Files.deleteIfExists(resultPath);
 
-        final String[] result1 = new String[1];
-//        int[] pid = new int[nums];
-        // 备份原始文件
-        backupFile(new java.io.File(projectRoot, "tr_in.txt").getAbsolutePath(), new java.io.File(projectRoot, "tr_in_b.txt").getAbsolutePath());
-
-        // 设置tr_in.txt 文件路径
-//        String filePath = "D:/code/c/demo1/tr_in.txt";
-        String filePath = new java.io.File(projectRoot, "tr_in.txt").getAbsolutePath();
-
-
-        //读取栅格图的行列号
-        String filePath3 = new java.io.File(projectRoot, "data/tutorial/dem.asc").getAbsolutePath();
-        BufferedReader reader3 = new BufferedReader(new FileReader(filePath3));
-        String line_1 = reader3.readLine(); // 读取第一行数据
-        String line_2 = reader3.readLine(); // 读取第二行数据
-        reader3.close();
-        String[] line1Parts = line_1.split("\\s+");
-        String[] line2Parts = line_2.split("\\s+");
-        String ncols = line1Parts[1];
-        String nrows = line2Parts[1];
-
-        /*        System.out.println("第一行数据中的数字部分: " + ncols);
-        System.out.println("第二行数据中的数字部分: " + nrows);*/
-
-        //读取像元个数
-        String filePath4 = new java.io.File(projectRoot, "data/tutorial/TIcelindxList_tutorial.txt").getAbsolutePath();
-        BufferedReader reader4 = new BufferedReader(new FileReader(filePath4));
-        int lineCount = 0;
-        while (reader4.readLine() != null) {
-            lineCount++;
-        }
-        reader4.close();
-        String lineCountStr = String.valueOf(lineCount); // 将 lineCount 转换为字符串
-        //System.out.println("像元个数: " + lineCountStr);
-
-        //读取nwf（影响像元个数）
-        String filePath5 = new java.io.File(projectRoot, "data/tutorial/TIwfactorList_tutorial.txt").getAbsolutePath();
-        BufferedReader reader5 = new BufferedReader(new FileReader(filePath5));
-        int lineCount1 = 0;
-        while (reader5.readLine() != null) {
-            lineCount1++;
-        }
-        reader5.close();
-        int result = lineCount1 - lineCount * 2;
-        String resultStr = String.valueOf(result); // 将 result 转换为字符串
-        //System.out.println("nwf: " + resultStr);
-
-        // 默认修改内容
-        change(filePath, "xygs", lineCountStr);
-        change(filePath, "h", nrows);
-        change(filePath, "l", ncols);
-        change(filePath, "yxxygs", resultStr);
-
-
-        //用户交互修改内容
-//        Scanner scanner = new Scanner(System.in);
-//
-//        System.out.print("Enter the new value for 'sj': ");
-//        String newSj = scanner.nextLine();
-//
-//        System.out.print("Enter the new value for 'rsl': ");
-//        String newRsl = scanner.nextLine();
-
-        change(filePath, "time", time);
-        change(filePath, "rsl", rsl);
-        change(filePath, "di", diffus);
-        change(filePath, "ks", ksat);
-        change(filePath, "zm", zmax);
-        change(filePath, "de", depth);
-        /*        // 读取修改文件并打印内容
-        BufferedReader reader2 = new BufferedReader(new FileReader(filePath));
-        String line2;
-        System.out.println("修改文件");
-        while ((line2 = reader2.readLine()) != null) {
-            System.out.println(line2);
-        }
-        reader2.close();*/
-//        ExecutorService executorService = Executors.newFixedThreadPool(2);  // 创建线程池，有两个任务
-
-//        ProcessBuilder builder = new ProcessBuilder("cmd", "/c", "start", "D:/code/c/demo1/TRIGRS.exe");
-//        Process process = builder.start();
-//        // 恢复原始文件
-//        restoreFile(new java.io.File(projectRoot, "tr_in.txt").getAbsolutePath(), new java.io.File(projectRoot, "tr_in_b.txt").getAbsolutePath());
-
-//        new Thread(() -> {
-//            try {
-//                ProcessBuilder builder = new ProcessBuilder("cmd", "/c", "start", "D:/code/c/demo1/TRIGRS.exe");
-//                Process process = builder.start();
-//                process.waitFor(); // 等待外部进程执行完毕
-//            } catch (Exception e) {
-//                e.printStackTrace();
-//            }
-//        }).start();
-//
-//        // 恢复原始文件
-//        restoreFile(new java.io.File(projectRoot, "tr_in.txt").getAbsolutePath(), new java.io.File(projectRoot, "tr_in_b.txt").getAbsolutePath());
-
-        CompletableFuture<Void> processFuture = CompletableFuture.runAsync(() -> {
-            try {
-                // 直接启动 TRIGRS.exe（旧写法 "cmd /c start ..." 会额外弹出一个独立的控制台窗口）
-                ProcessBuilder builder = new ProcessBuilder(new java.io.File(projectRoot, "TRIGRS.exe").getAbsolutePath());
-                builder.directory(new java.io.File(projectRoot));
-                // 合并 stdout/stderr，子进程输出交给下面的线程转发到后端控制台
-                builder.redirectErrorStream(true);
-                Process trigrsProcess = builder.start();
-                // 子进程不需要标准输入，立即关闭，避免个别情况下等待输入卡死
-                try {
-                    trigrsProcess.getOutputStream().close();
-                } catch (IOException ignored) {
-                }
-                // 直接使用真实 PID：TRIGRS.exe 由本进程启动，无需再解析 tasklist（避免误匹配上次残留的同名进程）
-                result1[0] = String.valueOf(trigrsProcess.pid());
-                System.out.println("[风险源模型] TRIGRS.exe 已启动，PID=" + result1[0] + "，运行日志将打印在本终端");
-                Thread logPump = new Thread(() -> {
-                    try (BufferedReader br = new BufferedReader(new InputStreamReader(trigrsProcess.getInputStream(), Charset.forName("GBK")))) {
-                        String outLine;
-                        while ((outLine = br.readLine()) != null) {
-                            System.out.println("[风险源模型] " + outLine);
-                        }
-                    } catch (Exception ex) {
-                        System.out.println("[风险源模型] 输出读取结束: " + ex.getMessage());
-                    }
-                }, "trigrs-console");
-                logPump.setDaemon(true);
-                logPump.start();
-//                new Thread(() -> {
-//                    try {
-//                        // 模拟等待 TRIGRS.exe 完成执行
-//                        boolean isRunning = true;
-//                        while (isRunning) {
-//                            ProcessBuilder tasklist = new ProcessBuilder("tasklist","/FI", "IMAGENAME eq TRIGRS.exe");
-//                            Process tasklistProcess = tasklist.start();
-//                            tasklistProcess.waitFor();
-//
-//                            BufferedReader reader = new BufferedReader(new InputStreamReader(tasklistProcess.getInputStream(), Charset.forName("GBK")));
-//                            String line=reader.readLine();
-//                            boolean found = false;
-//                            String pid1;
-//
-//                            while (line != null) {
-//                                System.out.println(line);
-//                                if (line.contains(String.valueOf(pid[0]))){
-//                                    found = true;
-//                                    break;
-//                                }
-//                            }
-//                            if (!found) {
-//                                isRunning = false;  // 如果 TRIGRS.exe 不再运行，退出循环
-//                                GrayscaleImageGenerator(color,time);
-//                                System.out.println("TRIGRS.exe 执行完毕！");
-//                            } else {
-//                                System.out.println("睡眠1秒");
-//                                Thread.sleep(1000);  // 每 1 秒检查一次
-//                            }
-//                        }
-//                    } catch (Exception e) {
-//                        e.printStackTrace();
-//                    }
-//                }).start();
-
-//
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-
-        });
-        // 主线程先等1秒再执行恢复文件的操作
+        Process process = null;
+        Thread logPump = null;
         try {
-            Thread.sleep(1000);  // 主线程暂停1秒
-        } catch (InterruptedException e) {
-            e.printStackTrace();
+            ProcessBuilder builder = new ProcessBuilder(
+                    projectDir.resolve("TRIGRS.exe").toAbsolutePath().toString());
+            builder.directory(projectDir.toFile());
+            builder.redirectErrorStream(true);
+            process = builder.start();
+            String pid = String.valueOf(process.pid());
+            System.out.println("[风险源模型] TRIGRS.exe 已启动，PID=" + pid + "，时段=" + time);
+            try {
+                process.getOutputStream().close();
+            } catch (IOException ignored) {
+            }
+            final Process runningProcess = process;
+            logPump = new Thread(() -> {
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(runningProcess.getInputStream(), Charset.forName("GBK")))) {
+                    String outLine;
+                    while ((outLine = br.readLine()) != null) {
+                        System.out.println("[风险源模型] " + outLine);
+                    }
+                } catch (Exception ex) {
+                    System.out.println("[风险源模型] 输出读取结束: " + ex.getMessage());
+                }
+            }, "trigrs-console");
+            logPump.setDaemon(true);
+            logPump.start();
+
+            boolean finished = process.waitFor(Math.max(1L, timeoutSeconds), TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+                throw new IOException("TRIGRS 计算超时（" + timeoutSeconds + "s，时段 " + time + "）");
+            }
+            try {
+                logPump.join(1000L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            int exitCode = process.exitValue();
+            if (exitCode != 0) {
+                throw new IOException("TRIGRS 退出码 " + exitCode + "（时段 " + time + "）");
+            }
+            System.out.println("[风险源模型] TRIGRS 执行成功，时段=" + time + "，PID=" + pid);
+            return pid;
+        } finally {
+            try {
+                Files.copy(basePath, inputPath, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException restoreError) {
+                System.err.println("[风险源模型] tr_in.txt 模板恢复失败: " + restoreError.getMessage());
+            }
         }
-        // 同时执行恢复文件的操作
-        restoreFile(new java.io.File(projectRoot, "tr_in.txt").getAbsolutePath(), new java.io.File(projectRoot, "tr_in_b.txt").getAbsolutePath());
+    }
 
-       return result1[0];
+    private static Path resolveTrigrsBaseline(Path projectDir) throws IOException {
+        Path trackedBaseline = projectDir.resolve("tr_in_base.txt");
+        if (Files.isRegularFile(trackedBaseline)) {
+            return trackedBaseline;
+        }
+        Path legacyBackup = projectDir.resolve("tr_in_b.txt");
+        if (Files.isRegularFile(legacyBackup) && !isLegacyPlaceholderTemplate(legacyBackup)) {
+            Files.copy(legacyBackup, trackedBaseline, StandardCopyOption.REPLACE_EXISTING);
+            return trackedBaseline;
+        }
+        Path current = projectDir.resolve("tr_in.txt");
+        if (Files.isRegularFile(current) && !isLegacyPlaceholderTemplate(current)) {
+            Files.copy(current, trackedBaseline, StandardCopyOption.REPLACE_EXISTING);
+            return trackedBaseline;
+        }
+        throw new IOException("TRIGRS 数值模板不存在：tr_in_base.txt / tr_in_b.txt");
+    }
 
+    private static boolean isLegacyPlaceholderTemplate(Path path) throws IOException {
+        String text = Files.readString(path, StandardCharsets.UTF_8);
+        return text.contains("xygs,") || text.contains(",  time,") || text.contains("zm,  de,  rsl");
+    }
+
+    private static void prepareTrigrsInput(Path basePath, Path inputPath, String time, String rsl,
+                                           String depth, String diffus, String ksat, String zmax) throws IOException {
+        List<String> lines = Files.readAllLines(basePath, StandardCharsets.UTF_8);
+        boolean updatedTime = false;
+        boolean updatedSurface = false;
+        boolean updatedHydraulic = false;
+        for (int i = 0; i < lines.size() - 1; i++) {
+            String header = lines.get(i).trim().toLowerCase(Locale.ROOT);
+            if (header.startsWith("nzs, mmax")) {
+                lines.set(i + 1, replaceCsvField(lines.get(i + 1), 5, time));
+                updatedTime = true;
+            } else if (header.startsWith("zmax,")) {
+                String value = replaceCsvField(lines.get(i + 1), 0, zmax);
+                value = replaceCsvField(value, 1, depth);
+                value = replaceCsvField(value, 2, rsl);
+                lines.set(i + 1, value);
+                updatedSurface = true;
+            } else if (header.startsWith("cohesion,phi")) {
+                String value = replaceCsvField(lines.get(i + 1), 3, diffus);
+                value = replaceCsvField(value, 4, ksat);
+                lines.set(i + 1, value);
+                updatedHydraulic = true;
+            }
+        }
+        if (!updatedTime || !updatedSurface || !updatedHydraulic) {
+            throw new IOException("TRIGRS 输入模板格式不完整");
+        }
+        Files.write(inputPath, lines, StandardCharsets.UTF_8);
+    }
+
+    private static String replaceCsvField(String line, int index, String value) {
+        if (line == null) {
+            return "";
+        }
+        String[] parts = line.split(",", -1);
+        if (index < 0 || index >= parts.length) {
+            return line;
+        }
+        String original = parts[index];
+        int firstNonSpace = 0;
+        while (firstNonSpace < original.length()
+                && Character.isWhitespace(original.charAt(firstNonSpace))) {
+            firstNonSpace++;
+        }
+        String prefix = firstNonSpace > 0 ? original.substring(0, firstNonSpace) : " ";
+        parts[index] = prefix + (value == null ? "" : value.trim());
+        return String.join(",", parts);
     }
     //替换tr_in.txt的内容
     public static void change(String filePath, String oldStr, String newStr) {
@@ -566,7 +488,10 @@ public class AdminUserController {
             }
 
             String content = sb.toString();
-            content = content.replaceAll("(?i)\\b" + oldStr + "\\b", newStr); // 使用正则表达式匹配替换
+            String replacement = newStr == null ? "" : newStr;
+            content = Pattern.compile("(?i)\\b" + Pattern.quote(oldStr) + "\\b")
+                    .matcher(content)
+                    .replaceAll(Matcher.quoteReplacement(replacement));
 
             raf.setLength(0); // 清空文件内容
             raf.writeBytes(content); // 写入替换后的内容
@@ -772,166 +697,199 @@ public class AdminUserController {
     }
 
     //风险txt文件转为png
-    public static String GrayscaleImageGenerator(String projectRoot,String color,String time) throws Exception {
+    public static String GrayscaleImageGenerator(String projectRoot, String color, String time) throws Exception {
         System.out.println("开始生成图-----");
-        String File = new java.io.File(projectRoot, "data/result/TRfs_min_tutorial_1.txt").getAbsolutePath(); // 输入文件路径
-        // 输出目录不存在时先创建，避免 ImageIO 写文件失败导致前端拿不到结果
-        java.io.File outDir = new java.io.File(staticDir);
+        File sourceFile = new File(projectRoot, "data/result/TRfs_min_tutorial_1.txt");
+        File outDir = new File(staticDir);
         if (!outDir.exists()) {
             outDir.mkdirs();
         }
-        // 文件名中的时段标记只保留安全字符，避免非法文件名
         String safeTime = safeName(time);
-        // 自动创建唯一的临时文件，前缀为 "temp_"，后缀为 ".txt"
-        Path inputFile = Files.createTempFile("temp_", ".txt");
-        // 拷贝原文件到临时文件：TRIGRS 正在写结果时文件可能被短暂占用，重试几次再放弃
-        IOException copyError = null;
-        for (int attempt = 1; attempt <= 5; attempt++) {
-            try {
-                Files.copy(Paths.get(File), inputFile, StandardCopyOption.REPLACE_EXISTING);
-                copyError = null;
-                break;
-            } catch (IOException e) {
-                copyError = e;
-                try {
-                    Thread.sleep(500L * attempt);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
+        String colorScheme = (color == null || color.trim().isEmpty()) ? "dangerLevel" : color;
+
+        long deadline = System.currentTimeMillis() + 15000L;
+        long lastSize = -1L;
+        while (System.currentTimeMillis() < deadline) {
+            if (sourceFile.isFile() && sourceFile.length() > 0L) {
+                long size = sourceFile.length();
+                if (size == lastSize) {
                     break;
                 }
+                lastSize = size;
+            }
+            try {
+                Thread.sleep(250L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
             }
         }
-        if (copyError != null) {
-            try {
-                Files.deleteIfExists(inputFile);
-            } catch (IOException ignored) {
-            }
-            System.out.println("[风险源模型] 结果文件读取失败: " + copyError);
+        if (!sourceFile.isFile() || sourceFile.length() == 0L) {
+            System.out.println("[风险源模型] 结果文件读取失败: " + sourceFile.getAbsolutePath());
             return null;
         }
-        int width = 0; // 图像宽度
-        int height = 0; // 图像高度
-        int cellSize = 0; // 每个像元格的大小
-        int noFillValue = 0; // 不填充的值
-        double x1 = 0.0, x2 = 0.0, x3 = 0.0, x4 = 0.0; // 顶点坐标
-        double y1 = 0.0, y2 = 0.0, y3 = 0.0, y4 = 0.0;
-        double[] z=null;
-        String q =null;
-        String colorScheme = color; // 用户选择的色带类型: "gray", "rgb", "redGradient","dangerLevel"等
 
-        try (BufferedReader br =  Files.newBufferedReader(inputFile)){
-            // 读取文件数据
-            String line = br.readLine();
-            width = Integer.parseInt(line.split("         ")[1]);
-            line = br.readLine();
-            height = Integer.parseInt(line.split("         ")[1]);
-
-            line = br.readLine();
-            x1 = Double.parseDouble(line.split("     ")[1]);
-            line = br.readLine();
-            y1 = Double.parseDouble(line.split("     ")[1]);
-
-            line = br.readLine();
-            double cell = Double.parseDouble(line.split("      ")[1]);
-            cellSize = (int) cell;
-            line = br.readLine();
-            noFillValue = Integer.parseInt(line.split("  ")[1]);
-            // 设置顶点坐标和坐标转换
-            x2 = x1;
-            x3 = x1 + width * cellSize;
-            x4 = x3;
-            y2 = y1 + height * cellSize;
-            y3 = y2;
-            y4 = y1;
-
-            // 必须指定 true（强制 XY：easting,northing -> lon,lat）；否则 GeoTools 按 EPSG 轴序
-            // 解释成 (northing, easting)，写出的经纬度会左右/上下颠倒
-            CoordinateReferenceSystem sourceCRS = CRS.decode("EPSG:32646", true);
-            CoordinateReferenceSystem targetCRS = CRS.decode("EPSG:4326", true);
-            MathTransform transformToWGS84 = CRS.findMathTransform(sourceCRS, targetCRS);
-
-            double[] srcPts = {x1, y1, x2, y2, x3, y3, x4, y4};
-            double[] destPts = new double[8];
-            transformToWGS84.transform(srcPts, 0, destPts, 0, 4);
-            // 创建图像
-            BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
-            Graphics2D g2d = image.createGraphics();
-            int row = 0;
-            while ((line = br.readLine()) != null && row < height) {
-                String[] values = line.split(" ");
-                for (int col = 0; col < values.length && col < width; col++) {
-                    String valueStr = values[col].trim();
-                    double value = Double.parseDouble(valueStr);
-
+        Path inputFile = null;
+        String imageName = null;
+        try {
+            inputFile = Files.createTempFile("temp_", ".txt");
+            IOException copyError = null;
+            for (int attempt = 1; attempt <= 5; attempt++) {
+                try {
+                    Files.copy(sourceFile.toPath(), inputFile, StandardCopyOption.REPLACE_EXISTING);
+                    copyError = null;
+                    break;
+                } catch (IOException e) {
+                    copyError = e;
                     try {
-                        if (value == noFillValue) {
-                            g2d.setColor(new Color(0, 0, 0, 0));
-                        } else {
-                            // 根据用户选择的色带类型设置颜色
-                            Color fillColor = getColorFromValue(value, colorScheme);
-                            g2d.setColor(fillColor);
-                        }
-                        g2d.fillRect(col, row, 1, 1);
-                    } catch (NumberFormatException e) {
-                        System.err.println("无效的数字: " + valueStr);
+                        Thread.sleep(500L * attempt);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
                     }
                 }
-                row++;
             }
-            g2d.dispose();
-            // 生成唯一的文件名
-            String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS"));
-            String uniqueFileName="";
-            if(color.equals("gray")){
-                uniqueFileName= "gray_" + timestamp + ".png";
-            }else if(color.equals("rgb")){
-                uniqueFileName= "rgb_" + timestamp + ".png";
+            if (copyError != null) {
+                System.out.println("[风险源模型] 结果文件读取失败: " + copyError);
+                return null;
             }
-            else if(color.equals("dangerLevel")){
-                uniqueFileName= "dangerLevel_" + timestamp + "_" + safeTime + ".png";
-            }else{
-                uniqueFileName= "redGradient_" + timestamp + ".png";
+
+            try (BufferedReader br = Files.newBufferedReader(inputFile, StandardCharsets.UTF_8)) {
+                int width = Integer.parseInt(requireAscValue(br.readLine(), "ncols"));
+                int height = Integer.parseInt(requireAscValue(br.readLine(), "nrows"));
+                double x1 = Double.parseDouble(requireAscValue(br.readLine(), "xllcorner"));
+                double y1 = Double.parseDouble(requireAscValue(br.readLine(), "yllcorner"));
+                double cellSize = Double.parseDouble(requireAscValue(br.readLine(), "cellsize"));
+                double noFillValue = Double.parseDouble(requireAscValue(br.readLine(), "NODATA_value"));
+                if (!(width > 0) || !(height > 0)) {
+                    throw new IOException("结果文件行列数无效: " + width + " x " + height);
+                }
+
+                double x2 = x1;
+                double x3 = x1 + width * cellSize;
+                double x4 = x3;
+                double y2 = y1 + height * cellSize;
+                double y3 = y2;
+                double y4 = y1;
+
+                CoordinateReferenceSystem sourceCRS = CRS.decode("EPSG:32646", true);
+                CoordinateReferenceSystem targetCRS = CRS.decode("EPSG:4326", true);
+                MathTransform transformToWGS84 = CRS.findMathTransform(sourceCRS, targetCRS);
+                double[] srcPts = {x1, y1, x2, y2, x3, y3, x4, y4};
+                double[] destPts = new double[8];
+                transformToWGS84.transform(srcPts, 0, destPts, 0, 4);
+
+                BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+                Graphics2D g2d = image.createGraphics();
+                try {
+                    for (int row = 0; row < height; row++) {
+                        String dataLine = br.readLine();
+                        if (dataLine == null) {
+                            throw new IOException("结果文件行数不足: expected " + height + ", got " + row);
+                        }
+                        String[] values = dataLine.trim().split("\\s+");
+                        if (values.length < width) {
+                            throw new IOException("结果文件列数不足: row " + (row + 1) + ", expected " + width + ", got " + values.length);
+                        }
+                        for (int col = 0; col < width; col++) {
+                            String valueStr = values[col].trim();
+                            try {
+                                double value = Double.parseDouble(valueStr);
+                                g2d.setColor(value == noFillValue
+                                        ? new Color(0, 0, 0, 0)
+                                        : getColorFromValue(value, colorScheme));
+                                g2d.fillRect(col, row, 1, 1);
+                            } catch (NumberFormatException e) {
+                                System.err.println("无效的数字: " + valueStr);
+                            }
+                        }
+                    }
+                } finally {
+                    g2d.dispose();
+                }
+
+                String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS"));
+                if ("gray".equals(colorScheme)) {
+                    imageName = "gray_" + timestamp + ".png";
+                } else if ("rgb".equals(colorScheme)) {
+                    imageName = "rgb_" + timestamp + ".png";
+                } else if ("dangerLevel".equals(colorScheme)) {
+                    imageName = "dangerLevel_" + timestamp + "_" + safeTime + ".png";
+                } else {
+                    imageName = "redGradient_" + timestamp + ".png";
+                }
+
+                File outputFile = new File(outDir, imageName);
+                ByteArrayOutputStream pngBuffer = new ByteArrayOutputStream();
+                boolean written = ImageIO.write(image, "png", pngBuffer);
+                if (!written || pngBuffer.size() == 0) {
+                    throw new IOException("PNG 编码失败");
+                }
+                writePngBytes(outputFile.toPath(), pngBuffer.toByteArray());
+                if (!outputFile.isFile() || outputFile.length() == 0L) {
+                    throw new IOException("PNG 写入失败: " + outputFile.getAbsolutePath());
+                }
+                System.out.println("图像生成为:" + imageName);
+
+                try {
+                    Map<String, Object> sidecar = new LinkedHashMap<>();
+                    sidecar.put("file", imageName);
+                    sidecar.put("color", colorScheme);
+                    sidecar.put("time", safeTime);
+                    sidecar.put("west", destPts[0]);
+                    sidecar.put("south", destPts[1]);
+                    sidecar.put("east", destPts[4]);
+                    sidecar.put("north", destPts[5]);
+                    sidecar.put("ncols", width);
+                    sidecar.put("nrows", height);
+                    OBJECT_MAPPER.writeValue(new File(outDir, imageName + ".json"), sidecar);
+                } catch (Exception ignored) {
+                }
             }
-            ImageIO.write(image, "png", new java.io.File(staticDir, uniqueFileName));
-//            System.out.println("临时文件已销毁。");
-            System.out.println("图像生成为:"+uniqueFileName);
-            z=destPts;
-            q=uniqueFileName;
-            // 同步记录该图的地理范围（WGS84），供「数值计算模型集 → 区域灾害本底数据点位 → 灾害危险区划」
-            // 作为静态图层直接贴图回放（旧图没有边车，接口会回落到 TRIGRS 教程网格范围）。
-            try {
-                Map<String, Object> sidecar = new LinkedHashMap<>();
-                sidecar.put("file", uniqueFileName);
-                sidecar.put("color", color);
-                sidecar.put("time", safeTime);
-                sidecar.put("west", z[0]);
-                sidecar.put("south", z[1]);
-                sidecar.put("east", z[4]);
-                sidecar.put("north", z[5]);
-                sidecar.put("ncols", width);
-                sidecar.put("nrows", height);
-                OBJECT_MAPPER.writeValue(new java.io.File(staticDir, uniqueFileName + ".json"), sidecar);
-            } catch (Exception ignored) {
-                // 边车写入失败不影响主流程，接口会回落到默认范围
-            }
-        } catch (IOException e) {
+        } catch (Exception e) {
             System.out.println("[风险源模型] 结果图生成失败: " + e);
             e.printStackTrace();
+            imageName = null;
         } finally {
-            try {
-                Files.deleteIfExists(inputFile);
-            } catch (IOException ignored) {
+            if (inputFile != null) {
+                try {
+                    Files.deleteIfExists(inputFile);
+                } catch (IOException ignored) {
+                }
             }
         }
-//        return new String[] {
-//                String.valueOf(z[0]),
-//                String.valueOf(z[1]),
-//                String.valueOf(z[4]),
-//                String.valueOf(z[5]),
-//                q
-//        };
-        return q;
+        return imageName;
     }
+
+    private static String requireAscValue(String line, String key) throws IOException {
+        if (line == null) {
+            throw new IOException("ASC 头部缺少 " + key);
+        }
+        String[] parts = line.trim().split("\\s+");
+        if (parts.length < 2) {
+            throw new IOException("ASC 头部格式错误: " + line);
+        }
+        return parts[1];
+    }
+    private static void writePngBytes(Path target, byte[] bytes) throws IOException {
+        IOException lastError = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                Files.write(target, bytes);
+                return;
+            } catch (IOException e) {
+                lastError = e;
+                try {
+                    Thread.sleep(300L * attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("PNG 写入被中断: " + target, e);
+                }
+            }
+        }
+        throw new IOException("PNG 写入失败: " + target + " (" + (lastError == null ? "unknown" : lastError.getMessage()) + ")", lastError);
+    }
+
     //调整png色带显示
     private static Color getColorFromValue(double value, String colorScheme) {
         int grayValue;
