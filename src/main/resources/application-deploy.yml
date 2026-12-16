@@ -39,3 +39,5 @@ app:
     source-update-mode: 1
     mu-coulomb: 0.27
     n-manning: 0.03
+  pro:
+    timeout: 7200

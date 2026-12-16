@@ -50,7 +50,7 @@ app:
     # 结果帧在 static-dir 下的子目录（前端通过 /ng/<subdir>/<jobId>/frames 访问）
     static-subdir: pro
     # 单次计算超时（秒）
-    timeout: 3600
+    timeout: 7200
     # 默认最大输出帧数（超过则自动抽帧，保证动画流畅与出图速度）
     default-max-frames: 40
     # 默认输入数据目录（zB/zL/hW 等）；相对路径相对于 project-root

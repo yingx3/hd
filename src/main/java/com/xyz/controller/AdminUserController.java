@@ -193,7 +193,7 @@ public class AdminUserController {
     @Value("${app.pro.static-subdir:pro}")
     private String proStaticSubdir;
 
-    @Value("${app.pro.timeout:3600}")
+    @Value("${app.pro.timeout:7200}")
     private long proTimeoutSeconds;
 
     @Value("${app.pro.default-max-frames:40}")
@@ -1842,9 +1842,9 @@ public class AdminUserController {
         // 长时段模拟（如 Tmax=1000s）墙钟可达 1 小时以上，固定超时会在中途杀掉进程
         // （前端表现为「pro 模型执行失败, 退出码: 1」）。实测节拍随水流
         // 扩展而逐渐变慢（帧间隔从约 40s 增至约 350s），故按 Tmax 线性放大 12 倍并留
-        // 300s 余量；最少沿用配置值，最多 6 小时。
+        // 300s 余量；最少沿用配置值，最多 8 小时。
         final long jobTimeoutSeconds = Math.max(proTimeoutSeconds,
-                Math.min(21600L, (long) Math.ceil(tmax * 12.0) + 300L));
+                Math.min(28800L, (long) Math.ceil(tmax * 12.0) + 300L));
         final int maxFrames = (int) Math.max(1, Math.min(300, numOf(params, "maxFrames", proDefaultMaxFrames)));
         String field = str(params, "field");
         if (!Arrays.asList("total", "water", "solid", "speed").contains(field)) {
