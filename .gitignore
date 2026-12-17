@@ -54,3 +54,7 @@ suanfa/Pro/*.zip
 data/YiGong_params/
 .tmp_ui_patch.py
 data/wave/
+
+# --- Monitoring feed runtime output ---
+data/monitoring_feed/
+data/monitoring_feed_*/
