@@ -5,7 +5,7 @@
 ## 工作区与图层
 
 - GeoServer 工作区：`ZHLXT_RISK`
-- 已发布图层：17 套矢量、11 景栅格，共 28 个新图层
+- 已发布图层：原有 17 套矢量 + 11 景栅格（28 个），以及冰岩崩—滑坡四步判识模型新增 6 套矢量 + 11 景栅格（17 个），共 45 个
 - 前端配置：`E:\Projects\ZHLXT\demo\src\config\riskSourceCatalog.js`
 - WMS：`/geoserver/ZHLXT_RISK/wms`
 - WFS：`/geoserver/ZHLXT_RISK/ows`
@@ -53,3 +53,22 @@ Nginx 根目录 `html/risk_source` 需包含：
 - `rules`：模型规则表、44点清单、历史堵江核对表、分级阈值等 CSV
 
 开发环境由 `vite.config.js` 的 `/risk_source` 代理到 `http://localhost:8086`。
+
+## 冰岩崩—滑坡四步判识模型（新增 17 个图层）
+
+新增图层清单位于 `ice_rock_risk_layers.csv`，样式位于 `ice_rock_risk_styles/`。其中 11 个栅格和 6 个 Shapefile 已发布到 `ZHLXT_RISK`，并配置中文标题和默认 SLD 样式。`谷歌地球核查.kml` 按要求不接入平台。
+
+配套 CSV 用于字段中文解释、栅格元数据、101 个风险单元的逐单元核查属性和 20 处风险源/待核查点的参考体积信息。前端元数据由以下脚本生成：
+
+```powershell
+.\scripts\python\python.exe .\scripts\generate_ice_rock_risk_metadata.py
+```
+
+重新生成样式并发布新增图层：
+
+```powershell
+.\scripts\generate_ice_rock_risk_styles.ps1
+.\scripts\deploy_ice_rock_risk_geoserver.ps1
+```
+
+该发布脚本只新增或更新冰岩崩四步判识的 17 个图层及其样式，不会改动原来的 28 个图层、图层编号和前端逻辑。
