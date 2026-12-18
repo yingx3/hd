@@ -70,6 +70,38 @@ def utc_date_stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%d")
 
 
+def acquire_single_instance_lock(lock_path: Path):
+    """Acquire an OS-level lock so server.js and manual starts cannot duplicate the daemon."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    try:
+        handle.seek(0)
+        if handle.read(1) == b"":
+            handle.seek(0)
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        try:
+            handle.close()
+        except OSError:
+            pass
+        return None
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()).encode("ascii"))
+    handle.flush()
+    return handle
+
+
 class DailyJsonlWriter:
     """Thread-safe append-only JSONL writer rotating by UTC date."""
 
@@ -903,57 +935,88 @@ def main() -> int:
     args = parse_args()
     output_dir = Path(args.output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    cfg = load_source_config(args.source_dir, args.platform_dir)
-    stop_event = threading.Event()
+    lock_handle = acquire_single_instance_lock(output_dir / "collect_daemon.lock")
+    if lock_handle is None:
+        log("已有常驻采集服务在运行，本次启动跳过")
+        return 0
 
-    def request_stop(signum=None, frame=None):
-        stop_event.set()
-
-    for name in ("SIGINT", "SIGTERM"):
-        if hasattr(signal, name):
-            try:
-                signal.signal(getattr(signal, name), request_stop)
-            except Exception:
-                pass
-
-    maintenance_proc = None
-    if not args.no_maintenance:
-        maintenance_proc = start_maintenance_worker(cfg, output_dir)
-
-    threads: List[threading.Thread] = []
-    if not args.no_weather:
-        threads.append(WeatherLoop(cfg, output_dir, stop_event, args.weather_interval))
-    if not args.no_seismic:
-        threads.append(
-            SeismicLoop(cfg, output_dir, stop_event, max_points=args.max_points_per_file)
-        )
-    if not args.no_gnss:
-        threads.append(GnssLoop(cfg, output_dir, stop_event))
-
-    log(f"常驻采集服务启动，输出目录: {output_dir}")
-    for thread in threads:
-        thread.start()
+    stop_file = output_dir / "collect_daemon.stop"
     try:
-        while not stop_event.is_set():
-            stop_event.wait(1.0)
-    except KeyboardInterrupt:
-        stop_event.set()
-    finally:
-        log("正在停止常驻采集服务 ...")
-        stop_event.set()
-        for thread in threads:
-            thread.join(timeout=12.0)
-        if maintenance_proc is not None:
-            try:
-                maintenance_proc.terminate()
-                maintenance_proc.wait(timeout=5)
-            except Exception:
+        stop_file.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+    try:
+        cfg = load_source_config(args.source_dir, args.platform_dir)
+        stop_event = threading.Event()
+
+        def request_stop(signum=None, frame=None):
+            stop_event.set()
+
+        for name in ("SIGINT", "SIGTERM"):
+            if hasattr(signal, name):
                 try:
-                    maintenance_proc.kill()
+                    signal.signal(getattr(signal, name), request_stop)
                 except Exception:
                     pass
-        log("常驻采集服务已停止")
-    return 0
+
+        maintenance_proc = None
+        if not args.no_maintenance:
+            maintenance_proc = start_maintenance_worker(cfg, output_dir)
+
+        threads: List[threading.Thread] = []
+        if not args.no_weather:
+            threads.append(WeatherLoop(cfg, output_dir, stop_event, args.weather_interval))
+        if not args.no_seismic:
+            threads.append(
+                SeismicLoop(cfg, output_dir, stop_event, max_points=args.max_points_per_file)
+            )
+        if not args.no_gnss:
+            threads.append(GnssLoop(cfg, output_dir, stop_event))
+
+        log(f"常驻采集服务启动，输出目录: {output_dir}")
+        for thread in threads:
+            thread.start()
+        try:
+            while not stop_event.is_set():
+                if stop_file.exists():
+                    try:
+                        stop_file.unlink()
+                    except OSError:
+                        pass
+                    log("收到服务停止请求")
+                    stop_event.set()
+                    break
+                stop_event.wait(1.0)
+        except KeyboardInterrupt:
+            stop_event.set()
+        finally:
+            log("正在停止常驻采集服务 ...")
+            stop_event.set()
+            for thread in threads:
+                thread.join(timeout=12.0)
+            if maintenance_proc is not None:
+                try:
+                    maintenance_proc.terminate()
+                    maintenance_proc.wait(timeout=5)
+                except Exception:
+                    try:
+                        maintenance_proc.kill()
+                    except Exception:
+                        pass
+            log("常驻采集服务已停止")
+        return 0
+    finally:
+        try:
+            stop_file.unlink()
+        except OSError:
+            pass
+        try:
+            lock_handle.close()
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
