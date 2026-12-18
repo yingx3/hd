@@ -44,6 +44,8 @@ H_DRY = 0.03
 GRAVITY = 9.81
 RELEASE_FRACTION = 0.55
 CORRIDOR_RADIUS_CELLS = 6
+CHANNEL_ELEVATION_BASE = 2600.0
+CHANNEL_ELEVATION_WEIGHT = 0.08
 NOTCH_DEPTH = 6.0
 CST = timezone(timedelta(hours=8))
 
@@ -178,7 +180,7 @@ def _downsample_mask(mask: np.ndarray, factor: int = SIM_FACTOR) -> np.ndarray:
     return padded.reshape(out_h, factor, out_w, factor).any(axis=(1, 3))
 
 
-def _minimax_path_to_goal(
+def _low_cost_channel_path(
         cost: np.ndarray,
         domain: np.ndarray,
         start: Tuple[int, int],
@@ -187,9 +189,13 @@ def _minimax_path_to_goal(
     height, width = cost.shape
     best = np.full((height, width), np.inf)
     previous = np.full((height, width, 2), -1, dtype=np.int16)
-    best[start] = cost[start]
-    heap = [(float(best[start]), start[0], start[1])]
-    neighbors = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
+    best[start] = 0.0
+    heap = [(0.0, start[0], start[1])]
+    neighbors = [
+        (-1, 0, 1.0), (1, 0, 1.0), (0, -1, 1.0), (0, 1, 1.0),
+        (-1, -1, 2.0 ** 0.5), (-1, 1, 2.0 ** 0.5),
+        (1, -1, 2.0 ** 0.5), (1, 1, 2.0 ** 0.5),
+    ]
     goal = None
     while heap:
         current, row, col = heapq.heappop(heap)
@@ -198,11 +204,14 @@ def _minimax_path_to_goal(
         if goal_mask[row, col]:
             goal = (row, col)
             break
-        for dr, dc in neighbors:
+        for dr, dc, step in neighbors:
             nr, nc = row + dr, col + dc
             if nr < 0 or nc < 0 or nr >= height or nc >= width or not domain[nr, nc]:
                 continue
-            nxt = max(current, float(cost[nr, nc]))
+            elevation_cost = 1.0 + CHANNEL_ELEVATION_WEIGHT * max(
+                0.0, float(cost[nr, nc]) - CHANNEL_ELEVATION_BASE
+            )
+            nxt = current + step * elevation_cost
             if nxt < float(best[nr, nc]) - 1e-9:
                 best[nr, nc] = nxt
                 previous[nr, nc] = (row, col)
@@ -217,9 +226,8 @@ def _minimax_path_to_goal(
         if pr < 0:
             break
         current = (int(pr), int(pc))
-    # goal 是湖口出口，start 是最下游目标；此顺序即“出口 -> 下游”。
+    # goal 是最终湖岸，start 是最下游目标；此顺序即“湖岸 -> 湖口 -> 下游”。
     return path
-
 
 def _pick_downstream_target(main_mask: np.ndarray) -> Tuple[int, int]:
     rr, cc = np.nonzero(main_mask)
@@ -276,7 +284,7 @@ def build_hybrid_domain(
     if not np.any(goal_mask):
         raise RuntimeError("无法确定初始湖体与下游河道的连接口")
 
-    path = _minimax_path_to_goal(z0, domain, target, goal_mask)
+    path = _low_cost_channel_path(z0, domain, target, goal_mask)
     if len(path) < 4:
         raise RuntimeError("下游河道路径过短")
     outlet_index = next((i for i, (row, col) in enumerate(path) if not lake[row, col]), len(path) - 1)
