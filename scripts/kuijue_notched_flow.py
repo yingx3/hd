@@ -34,7 +34,6 @@ DEFAULT_SOURCE_DIR = ROOT / "suanfa" / "kuijue"
 DEFAULT_OUTPUT_DIR = ROOT.parent.parent / "算法" / "kuijue_notched"
 DEFAULT_DEM_PATH = ROOT.parent.parent / "算法" / "案例" / "色东普" / "SeDongPu_DEM_30m.tif"
 DEFAULT_COPY_FRAMES = 30
-DOWNSTREAM_TARGET_ROWCOL = (1880, 2100)
 
 SIM_FACTOR = 4
 DX_SIM = 5.0 * SIM_FACTOR
@@ -44,7 +43,7 @@ CFL_FACTOR = 0.22
 H_DRY = 0.03
 GRAVITY = 9.81
 RELEASE_FRACTION = 0.55
-CORRIDOR_RADIUS_CELLS = 35
+CORRIDOR_RADIUS_CELLS = 6
 NOTCH_DEPTH = 6.0
 CST = timezone(timedelta(hours=8))
 
@@ -171,41 +170,81 @@ def build_base_grid(source_meta: Dict[str, Any], initial_depth: np.ndarray, dem_
     }
 
 
-def _minimax_path(cost: np.ndarray, start: Tuple[int, int], target: Tuple[int, int]):
+def _downsample_mask(mask: np.ndarray, factor: int = SIM_FACTOR) -> np.ndarray:
+    height, width = mask.shape
+    out_h = (height + factor - 1) // factor
+    out_w = (width + factor - 1) // factor
+    padded = np.pad(mask, ((0, out_h * factor - height), (0, out_w * factor - width)))
+    return padded.reshape(out_h, factor, out_w, factor).any(axis=(1, 3))
+
+
+def _minimax_path_to_goal(
+        cost: np.ndarray,
+        domain: np.ndarray,
+        start: Tuple[int, int],
+        goal_mask: np.ndarray,
+):
     height, width = cost.shape
     best = np.full((height, width), np.inf)
     previous = np.full((height, width, 2), -1, dtype=np.int16)
     best[start] = cost[start]
     heap = [(float(best[start]), start[0], start[1])]
     neighbors = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)]
+    goal = None
     while heap:
         current, row, col = heapq.heappop(heap)
         if current > float(best[row, col]) + 1e-9:
             continue
-        if (row, col) == target:
+        if goal_mask[row, col]:
+            goal = (row, col)
             break
         for dr, dc in neighbors:
             nr, nc = row + dr, col + dc
-            if 0 <= nr < height and 0 <= nc < width and cost[nr, nc] < 5000:
-                nxt = max(current, float(cost[nr, nc]))
-                if nxt < float(best[nr, nc]) - 1e-9:
-                    best[nr, nc] = nxt
-                    previous[nr, nc] = (row, col)
-                    heapq.heappush(heap, (nxt, nr, nc))
-    if not np.isfinite(best[target]):
-        raise RuntimeError("无法在 DEM 上找到下游河谷通道")
+            if nr < 0 or nc < 0 or nr >= height or nc >= width or not domain[nr, nc]:
+                continue
+            nxt = max(current, float(cost[nr, nc]))
+            if nxt < float(best[nr, nc]) - 1e-9:
+                best[nr, nc] = nxt
+                previous[nr, nc] = (row, col)
+                heapq.heappush(heap, (nxt, nr, nc))
+    if goal is None:
+        raise RuntimeError("无法在原始下游河道范围内找到湖口路径")
     path = []
-    current = target
+    current = goal
     while current[0] >= 0:
         path.append((int(current[0]), int(current[1])))
         pr, pc = previous[current[0], current[1]]
         if pr < 0:
             break
         current = (int(pr), int(pc))
-    return path[::-1]
-def build_hybrid_domain(base: Dict[str, Any], notch_depth: float) -> Dict[str, Any]:
+    # goal 是湖口出口，start 是最下游目标；此顺序即“出口 -> 下游”。
+    return path
+
+
+def _pick_downstream_target(main_mask: np.ndarray) -> Tuple[int, int]:
+    rr, cc = np.nonzero(main_mask)
+    if not len(rr):
+        raise RuntimeError("原始下游帧没有可用河道像元")
+    order = np.argsort(cc - 0.8 * rr)[::-1]
+    for idx in order[:min(200, len(order))]:
+        row, col = int(rr[idx]), int(cc[idx])
+        rs, re = max(0, row - 2), min(main_mask.shape[0], row + 3)
+        cs, ce = max(0, col - 2), min(main_mask.shape[1], col + 3)
+        if int(main_mask[rs:re, cs:ce].sum()) >= 8:
+            return row, col
+    return int(rr[order[0]]), int(cc[order[0]])
+
+
+def build_hybrid_domain(
+        base: Dict[str, Any],
+        notch_depth: float,
+        guide_wet: np.ndarray,
+        lake_drawdown: float = 0.0,
+) -> Dict[str, Any]:
     z0 = base["z"].astype(np.float64)
     h_raw = base["h_raw"].astype(np.float64)
+    if guide_wet is None or guide_wet.shape != z0.shape:
+        raise ValueError("缺少与模拟网格一致的原始下游河道范围")
     th, tw = z0.shape
     r0, c0, _, _ = base["bbox"]
     wet = h_raw > 0.05
@@ -214,60 +253,84 @@ def build_hybrid_domain(base: Dict[str, Any], notch_depth: float) -> Dict[str, A
         raise RuntimeError("初始湖体帧没有可用湖体")
     sizes = np.bincount(components.ravel())
     lake = components == (int(np.argmax(sizes[1:])) + 1)
-    rr, cc = np.nonzero(lake)
-    start = (int(np.median(rr)), int(np.median(cc)))
-    target = (int(round(DOWNSTREAM_TARGET_ROWCOL[0] / SIM_FACTOR)) - r0,
-              int(round(DOWNSTREAM_TARGET_ROWCOL[1] / SIM_FACTOR)) - c0)
-    target = (max(0, min(th - 1, target[0])), max(0, min(tw - 1, target[1])))
-    z_path = np.where(z0 < 5000, z0, 1e5)
-    path = _minimax_path(z_path, start, target)
-    first_dry = next((i for i, (r, c) in enumerate(path) if h_raw[r, c] < 0.05), len(path) - 1)
-    if first_dry <= 0:
-        raise RuntimeError("无法确定初始湖体帧湖泊溢流口")
-    path_mask = np.zeros((th, tw), dtype=bool)
-    for r, c in path[max(0, first_dry - 4):]:
-        path_mask[r, c] = True
-    path_dist = distance_transform_edt(~path_mask)
 
-    connector_seed = np.zeros((th, tw), dtype=bool)
-    for r, c in path[max(0, first_dry - 20):min(len(path), first_dry + 6)]:
-        connector_seed[r, c] = True
-    connector = binary_dilation(connector_seed, iterations=4)
-    lake_exclude = binary_dilation(lake, iterations=2) & ~connector
-    corridor = (path_dist <= CORRIDOR_RADIUS_CELLS) & (~lake_exclude) & (z0 < 5000)
-    east_low = (z0 < 3000.0) & (np.arange(tw)[None, :] > target[1])
-    corridor |= east_low & (~lake_exclude)
+    valid = z0 < 5000
+    guide = guide_wet & valid
+    downstream_component = guide & ~binary_dilation(lake, iterations=1)
+    channel_labels, channel_count = label(downstream_component, structure=np.ones((3, 3)))
+    if channel_count == 0:
+        raise RuntimeError("原始下游帧没有可用河道范围")
+    channel_sizes = np.bincount(channel_labels.ravel())
+    main_channel = channel_labels == (int(np.argmax(channel_sizes[1:])) + 1)
+    if int(main_channel.sum()) < 100:
+        raise RuntimeError("原始下游淹没范围过小，无法约束河道")
+
+    target = _pick_downstream_target(main_channel)
+    guide_domain = binary_dilation(guide, iterations=2) & valid
+    domain_labels, _ = label(guide_domain, structure=np.ones((3, 3)))
+    domain = domain_labels == domain_labels[target]
+    deep_lake = lake & (h_raw > max(0.5, float(lake_drawdown) + 0.5))
+    if not np.any(deep_lake):
+        deep_lake = lake & (h_raw > max(0.5, float(lake_drawdown) * 0.5))
+    goal_mask = (deep_lake if np.any(deep_lake) else lake) & domain
+    if not np.any(goal_mask):
+        raise RuntimeError("无法确定初始湖体与下游河道的连接口")
+
+    path = _minimax_path_to_goal(z0, domain, target, goal_mask)
+    if len(path) < 4:
+        raise RuntimeError("下游河道路径过短")
+    outlet_index = next((i for i, (row, col) in enumerate(path) if not lake[row, col]), len(path) - 1)
+    outlet_index = max(1, min(len(path) - 1, outlet_index))
+
+    path_mask = np.zeros((th, tw), dtype=bool)
+    for row, col in path:
+        path_mask[row, col] = True
+    path_dist = distance_transform_edt(~path_mask)
+    corridor = (path_dist <= CORRIDOR_RADIUS_CELLS) & valid
+    for row, col in path:
+        corridor[row, col] = True
+
     z = z0.copy()
     z[~corridor] = 1e5
-
-    notch_i, notch_j = path[max(0, first_dry - 2)]
+    notch_i, notch_j = path[outlet_index]
     yi, xi = np.mgrid[0:th, 0:tw]
     notch = notch_depth * np.exp(-(((yi - notch_i) / 2.5) ** 2 + ((xi - notch_j) / 1.6) ** 2))
     z = np.maximum(z - notch, 0.0)
 
+    connector_end = min(len(path), outlet_index + 8)
+    connector_seed = np.zeros((th, tw), dtype=bool)
+    for row, col in path[:connector_end]:
+        connector_seed[row, col] = True
+    connector_dist = distance_transform_edt(~connector_seed)
     inject_mask = np.zeros((th, tw), dtype=bool)
-    for r, c in path[max(0, first_dry - 2):min(len(path), first_dry + 10)]:
-        inject_mask[max(0, r - 4):min(th, r + 5), max(0, c - 4):min(tw, c + 5)] = True
+    for row, col in path[:connector_end]:
+        inject_mask[max(0, row - 5):min(th, row + 6), max(0, col - 5):min(tw, col + 6)] = True
     inject_mask &= corridor & (z < 5000)
-    inject_i, inject_j = path[min(len(path) - 1, first_dry + 1)]
-    weights = np.exp(-(((yi - inject_i) / 4.0) ** 2 + ((xi - inject_j) / 4.0) ** 2)) * inject_mask
+    inject_i, inject_j = path[min(len(path) - 1, outlet_index + 1)]
+    weights = np.exp(-((connector_dist / 3.0) ** 2)) * inject_mask
     if weights.sum() <= 0:
         raise RuntimeError("开槽注入区域无效")
     weights /= float(weights.sum())
+
+    outlet_seed = np.zeros((th, tw), dtype=bool)
+    for row, col in path[-min(4, len(path)):]:
+        outlet_seed[row, col] = True
+    outlet_mask = binary_dilation(outlet_seed, iterations=1) & corridor
 
     path_points = np.asarray(path, dtype=np.float64) * DX_SIM
     path_length = float(np.linalg.norm(np.diff(path_points, axis=0), axis=1).sum()) if len(path) > 1 else 0.0
     return {
         "z": z, "corridor": corridor, "weights": weights, "lake": lake,
-        "path": path, "first_dry": first_dry,
+        "path": path, "outlet_mask": outlet_mask, "outlet_index": outlet_index,
         "notch_row": int((notch_i + r0) * SIM_FACTOR),
         "notch_col": int((notch_j + c0) * SIM_FACTOR),
         "notch_depth": float(notch_depth),
         "inject_row": int((inject_i + r0) * SIM_FACTOR),
         "inject_col": int((inject_j + c0) * SIM_FACTOR),
+        "target_row": int((target[0] + r0) * SIM_FACTOR),
+        "target_col": int((target[1] + c0) * SIM_FACTOR),
         "path_length_m": path_length,
     }
-
 
 def release_factor(t: float, start_time: float, end_time: float, release_fraction: float) -> float:
     s = (float(t) - start_time) / max(end_time - start_time, 1e-9)
@@ -279,8 +342,11 @@ def run_downstream_solver(domain: Dict[str, Any], start_time: int, end_time: int
     th, tw = z.shape
     qx = np.zeros((th, tw - 1), dtype=np.float64)
     qy = np.zeros((th - 1, tw), dtype=np.float64)
-    qout = np.zeros(th, dtype=np.float64)
-    out_rows = z[:, -1] < 3000.0
+    qout = np.zeros((th, tw), dtype=np.float64)
+    outlet_mask = domain.get("outlet_mask")
+    if outlet_mask is None:
+        outlet_mask = np.zeros((th, tw), dtype=bool)
+        outlet_mask[:, -1] = z[:, -1] < 3000.0
     h = np.zeros((th, tw), dtype=np.float64)
     outflow = 0.0
     injected = 0.0
@@ -323,17 +389,14 @@ def run_downstream_solver(domain: Dict[str, Any], start_time: int, end_time: int
             cap_y = np.where(qy_new >= 0.0, h[:-1, :], h[1:, :]) * DX_SIM / np.maximum(4.0 * dt, 1e-9)
             qy_new = np.clip(qy_new, -cap_y, cap_y)
 
-            eta_l = eta[:, -1]
-            z_l = z[:, -1]
-            z_g = z_l - 0.05
-            eta_g = z_g
-            hf_o = np.maximum(np.maximum(eta_l, eta_g) - np.maximum(z_l, z_g), 0.0)
-            qo = qout - GRAVITY * hf_o * dt / DX_SIM * (eta_g - eta_l)
+            eta_g = z - 0.05
+            hf_o = np.maximum(eta - z, 0.0)
+            qo = qout - GRAVITY * hf_o * dt / DX_SIM * (eta_g - eta)
             denom_o = 1.0 + GRAVITY * dt * MANNING_N * MANNING_N * np.abs(qout) / np.maximum(hf_o ** (7.0 / 3.0), 1e-12)
             qo /= np.maximum(denom_o, 1.0)
             qlim_o = FROUDE_LIMIT * hf_o * np.sqrt(GRAVITY * np.maximum(hf_o, 1e-9))
-            qo = np.where(out_rows & (hf_o > H_DRY), np.clip(qo, 0.0, qlim_o), 0.0)
-            qo = np.minimum(qo, h[:, -1] * DX_SIM / np.maximum(4.0 * dt, 1e-9))
+            qo = np.where(outlet_mask & (hf_o > H_DRY), np.clip(qo, 0.0, qlim_o), 0.0)
+            qo = np.minimum(qo, h * DX_SIM / np.maximum(4.0 * dt, 1e-9))
 
             dh = np.zeros_like(h)
             dh[:, :-1] -= qx_new
@@ -341,7 +404,7 @@ def run_downstream_solver(domain: Dict[str, Any], start_time: int, end_time: int
             dh[:-1, :] -= qy_new
             dh[1:, :] += qy_new
             h_new = h + dt / DX_SIM * dh
-            h_new[:, -1] -= dt / DX_SIM * qo
+            h_new -= dt / DX_SIM * qo
             h = np.maximum(h_new, 0.0)
             qx, qy, qout = qx_new, qy_new, qo
             outflow += float(qo.sum()) * DX_SIM * dt
@@ -444,19 +507,26 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
         raise ValueError(f"copy_frames 必须在 1 到 {len(pairs) - 1} 之间")
     initial_time, initial_name = pairs[copy_frames - 1]
     first_generated_time, _ = pairs[copy_frames]
-    final_time = pairs[-1][0]
+    final_time, final_name = pairs[-1]
     prepare_output(output_dir, force)
 
     nrows, ncols = int(source_meta["nrows"]), int(source_meta["ncols"])
     cellsize = float(source_meta["cellsize"])
     header, initial_depth = read_asc(source_dir / initial_name)
+    _, final_depth = read_asc(source_dir / final_name)
     initial_5 = np.nan_to_num(initial_depth, nan=0.0).astype(np.float64)
     h_pos = initial_5[initial_5 > 0.0].astype(np.float64)
     initial_volume_m3 = float(h_pos.sum() * cellsize * cellsize)
+    max_depth_initial = float(h_pos.max()) if h_pos.size else 0.0
+    final_release = release_factor(int(final_time), int(initial_time), int(final_time), release_fraction)
+    final_drawdown = lake_drawdown_for_fraction(h_pos, 1.0 - final_release, max_depth_initial)
 
     dem_data, dem_meta = read_dem(dem_path)
     base = build_base_grid(source_meta, initial_depth, dem_data, dem_meta)
-    domain = build_hybrid_domain(base, notch_depth)
+    guide_full = _downsample_mask(np.isfinite(final_depth) & (final_depth > 0.05), SIM_FACTOR)
+    guide_r0, guide_c0, guide_r1, guide_c1 = base["bbox"]
+    guide_wet = guide_full[guide_r0:guide_r1, guide_c0:guide_c1]
+    domain = build_hybrid_domain(base, notch_depth, guide_wet, final_drawdown)
     target_times = [int(t) for t, _ in pairs[copy_frames:]]
     downstream_frames, solver_info = run_downstream_solver(
         domain, int(initial_time), int(final_time), target_times, initial_volume_m3, release_fraction,
@@ -478,7 +548,6 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
     frame_metrics: List[Dict[str, Any]] = []
     frame_aux: List[Dict[str, Any]] = []
     t0 = time.time()
-    max_depth_initial = float(h_pos.max()) if h_pos.size else 0.0
 
     for index, (t, name) in enumerate(pairs):
         out_path = output_dir / name
@@ -544,7 +613,7 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
         "sourceScenario": "suanfa/kuijue",
         "terrainDem": str(dem_path),
         "terrainDemName": dem_path.name,
-        "description": f"前{copy_frames}帧（1～{int(initial_time)}s）与未开槽原始数据逐字节一致；从第{copy_frames + 1}帧（{int(first_generated_time)}s）起，以第{copy_frames}帧（{int(initial_time)}s）湖体为初值，按体积守恒连续降低湖面，并把释放水量从真实溢流口注入下游DEM河谷，用局部惯性浅水模型计算河道演进。",
+        "description": f"前{copy_frames}帧（1～{int(initial_time)}s）与未开槽原始数据逐字节一致；从第{copy_frames + 1}帧（{int(first_generated_time)}s）起，以第{copy_frames}帧（{int(initial_time)}s）湖体为初值，按体积守恒连续降低湖面；下游路径由原始未开槽最终帧淹没范围和DEM河谷共同约束，从真实湖口注入并沿河道用局部惯性浅水模型演进。",
         "initialFrameIndex": int(copy_frames),
         "initialFrameFile": initial_name,
         "initialFrameTime": int(initial_time),
@@ -560,6 +629,10 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
         "corridorRadiusCells": CORRIDOR_RADIUS_CELLS,
         "valleyPathCells": len(domain["path"]),
         "valleyPathLengthMeters": round(float(domain["path_length_m"]), 1),
+        "channelGuideFrame": final_name,
+        "outletPathIndex": int(domain["outlet_index"]),
+        "outletRowCol": [domain["notch_row"], domain["notch_col"]],
+        "targetRowCol": [domain["target_row"], domain["target_col"]],
         "notchCenterRowCol": [domain["notch_row"], domain["notch_col"]],
         "notchDepthMeters": float(notch_depth),
         "injectionCenterRowCol": [domain["inject_row"], domain["inject_col"]],
@@ -624,7 +697,7 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
         "limitations": [
             "本数据使用湖体连续降水位 + 下游局部惯性浅水模型，未进行实测流量、糙率和开槽尺寸率定。",
             f"前{copy_frames}帧与未开槽原始数据逐字节一致；从第{copy_frames + 1}帧（{int(first_generated_time)}s）起体现开槽泄流。",
-            "下游水流路径由DEM河谷与局部惯性模型共同决定，未使用固定宽度直线通道。",
+            "下游路径由原始未开槽下游淹没范围约束的真实河谷确定，再由局部惯性模型计算演进，未使用固定宽度直线通道。",
         ],
     }
     (output_dir / "generation_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -641,7 +714,9 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
             "cells": len(domain["path"]),
             "lengthMeters": round(float(domain["path_length_m"]), 1),
             "corridorRadiusCells": CORRIDOR_RADIUS_CELLS,
-            "firstDryPathIndex": int(domain["first_dry"]),
+            "outletPathIndex": int(domain["outlet_index"]),
+            "outletRowCol": [domain["notch_row"], domain["notch_col"]],
+            "targetRowCol": [domain["target_row"], domain["target_col"]],
         },
         "solverInfo": scenario_generation["solverInfo"],
         "frameDetails": frame_aux,
@@ -659,7 +734,8 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
 - **前 {copy_frames} 帧（1～{int(initial_time)} 秒）与未开槽原始数据逐字节完全一致**；
 - 从第 {copy_frames} 帧（{int(initial_time)} 秒）的堰塞湖水体继续计算，从第 {copy_frames + 1} 帧（{int(first_generated_time)} 秒）开始体现开槽泄流；
 - 湖体按体积守恒连续降低水位，释放比例 {release_fraction:.0%}；
-- 释放水量从真实河谷溢流口注入下游，使用 20 m 网格局部惯性浅水模型沿 DEM 河谷演进；
+- 下游路径由原始未开槽最终帧淹没范围和 DEM 河谷共同约束，从初始湖体真实湖口注入；
+- 使用 20 m 网格局部惯性浅水模型，在河道中心线两侧约 {CORRIDOR_RADIUS_CELLS} 个模拟像元（总宽约 240 m）的走廊内演进；
 - 水流沿真实弯曲沟道转弯、展宽和衰减，不采用固定宽度直线水带；
 - 计算结果映射回原始 5 m 网格，保持 74 帧时间轴和 ASC 格式；
 - `globalMax` 沿用未开槽场景的色标上限，确保共同帧使用同一套渲染比例。
