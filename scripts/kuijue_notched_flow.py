@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate a terrain-constrained notched-dam kuijue scenario.
 
-The first 35 frames (Depth1 .. Depth170) are copied byte-for-byte from the
-un-notched ``suanfa/kuijue`` scenario.  Starting from the frame-35 water body,
+The first 28 frames (Depth1 .. Depth100) are copied byte-for-byte from the
+un-notched ``suanfa/kuijue`` scenario.  Starting from the frame-28 water body,
 the reservoir is drawn down isovolumetrically and the released water is routed
 through a local-inertial shallow-water solver on the SeDongPu 30 m DEM.  The
 solver runs on a 20 m valley corridor following the DEM's natural curved
@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE_DIR = ROOT / "suanfa" / "kuijue"
 DEFAULT_OUTPUT_DIR = ROOT.parent.parent / "算法" / "kuijue_notched"
 DEFAULT_DEM_PATH = ROOT.parent.parent / "算法" / "案例" / "色东普" / "SeDongPu_DEM_30m.tif"
-DEFAULT_COPY_FRAMES = 35
+DEFAULT_COPY_FRAMES = 28
 DOWNSTREAM_TARGET_ROWCOL = (1880, 2100)
 
 SIM_FACTOR = 4
@@ -211,7 +211,7 @@ def build_hybrid_domain(base: Dict[str, Any], notch_depth: float) -> Dict[str, A
     wet = h_raw > 0.05
     components, count = label(wet, structure=np.ones((3, 3)))
     if count == 0:
-        raise RuntimeError("第 35 帧没有可用湖体")
+        raise RuntimeError("初始湖体帧没有可用湖体")
     sizes = np.bincount(components.ravel())
     lake = components == (int(np.argmax(sizes[1:])) + 1)
     rr, cc = np.nonzero(lake)
@@ -223,7 +223,7 @@ def build_hybrid_domain(base: Dict[str, Any], notch_depth: float) -> Dict[str, A
     path = _minimax_path(z_path, start, target)
     first_dry = next((i for i, (r, c) in enumerate(path) if h_raw[r, c] < 0.05), len(path) - 1)
     if first_dry <= 0:
-        raise RuntimeError("无法确定第 35 帧湖泊溢流口")
+        raise RuntimeError("无法确定初始湖体帧湖泊溢流口")
     path_mask = np.zeros((th, tw), dtype=bool)
     for r, c in path[max(0, first_dry - 4):]:
         path_mask[r, c] = True
@@ -397,7 +397,7 @@ def metrics(grid: np.ndarray, cellsize: float, wet_threshold: float = 0.05) -> D
     }
 
 
-def make_contact_sheet(path: Path, preview_arrays: Dict[int, np.ndarray], times: List[int], global_max: float, crop: Tuple[int, int, int, int]) -> None:
+def make_contact_sheet(path: Path, preview_arrays: Dict[int, np.ndarray], times: List[int], global_max: float, crop: Tuple[int, int, int, int], copy_frames: int) -> None:
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -422,7 +422,7 @@ def make_contact_sheet(path: Path, preview_arrays: Dict[int, np.ndarray], times:
         axis.set_xticks([])
         axis.set_yticks([])
         axis.set_facecolor("#08131f")
-    fig.suptitle("堰塞坝开槽泄流情景（第35帧后开槽 · 地形约束二维水动力简化模拟）", color="#eaf6ff", fontsize=17, **title_kw)
+    fig.suptitle(f"堰塞坝开槽泄流情景（第{copy_frames}帧后开槽 · 地形约束二维水动力简化模拟）", color="#eaf6ff", fontsize=17, **title_kw)
     fig.tight_layout(rect=[0, 0, 1, 0.97])
     fig.savefig(path, dpi=130, facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -470,7 +470,7 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
     cols_idx = (np.arange(ncols, dtype=np.float64) + 0.5) / SIM_FACTOR - 0.5
     rr5, cc5 = np.meshgrid(rows_idx, cols_idx, indexing="ij")
 
-    preview_times = [1, 10, 50, 100, 150, 170, 180, 190, 200, 220, 240, 255, 270, 280, 290, 300]
+    preview_times = [1, 10, 50, 100, 110, 120, 130, 150, 180, 200, 220, 240, 255, 280, 290, 300]
     preview_arrays: Dict[int, np.ndarray] = {}
     crop = (500, nrows, 700, ncols)
     small_crop = (crop[0] // 4, min((nrows + 3) // 4, crop[1] // 4 + 1), crop[2] // 4, min((ncols + 3) // 4, crop[3] // 4 + 1))
@@ -523,11 +523,19 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
             shutil.copy2(src_path, output_dir / name)
     generated_at = datetime.now(CST).isoformat(timespec="seconds")
     display_global_max = max(float(source_meta.get("globalMax") or 0.0), computed_max_depth)
+    generated_times = [int(t) for t, _ in pairs[copy_frames:]]
+    # 与既有阶段定义一致：开槽后前两个时间点作为过渡，再进入沿河道传播阶段。
+    channel_start_candidates = [t for t in generated_times if t >= int(first_generated_time) + 20]
+    channel_start_time = channel_start_candidates[0] if channel_start_candidates else int(first_generated_time)
+    transition_end_time = max(
+        (t for t in generated_times if t < channel_start_time),
+        default=int(first_generated_time),
+    )
     phase_ranges = [
         {"key": "lake_filling", "label": "堰塞湖形成过程（与未开槽一致）", "start": 1, "end": int(initial_time)},
-        {"key": "notch_transition", "label": "开槽泄流过渡", "start": int(first_generated_time), "end": 190},
-        {"key": "channel_flow", "label": "沿真实河道向下游传播", "start": 200, "end": 255},
-        {"key": "downstream_attenuation", "label": "下游衰减与退水", "start": 256, "end": 300},
+        {"key": "notch_transition", "label": "开槽泄流过渡", "start": int(first_generated_time), "end": int(transition_end_time)},
+        {"key": "channel_flow", "label": "沿真实河道向下游传播", "start": int(channel_start_time), "end": 255},
+        {"key": "downstream_attenuation", "label": "下游衰减与退水", "start": 256, "end": int(final_time)},
     ]
     final_aux = next((item for item in frame_aux if item["time"] == final_time), {})
     scenario_generation = {
@@ -567,7 +575,7 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
     new_meta.update({
         "model": "kuijue",
         "scenarioId": "notched_open_channel",
-        "scenarioName": "堰塞坝开槽泄流情景（第35帧后开槽）",
+        "scenarioName": f"堰塞坝开槽泄流情景（第{copy_frames}帧后开槽）",
         "scenarioType": "hybrid_reservoir_drawdown_local_inertial_2d",
         "basedOn": "suanfa/kuijue",
         "physicalSimulation": True,
@@ -590,7 +598,7 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
     (output_dir / "frames_meta.json").write_text(json.dumps(new_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     comparison = {}
-    for t in (180, 200, 240, 270, 300):
+    for t in sorted(set(int(v) for v in (first_generated_time, channel_start_time, 180, 240, 300))):
         source_path = source_dir / f"Depth{t}.txt"
         if source_path.is_file():
             source_metric = metrics(read_asc(source_path)[1], cellsize)
@@ -641,8 +649,8 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
     }
     (output_dir / "notched_diagnostics.json").write_text(json.dumps(diagnostics, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if make_preview:
-        make_contact_sheet(output_dir / "preview_contact_sheet.jpg", preview_arrays, preview_times, display_global_max, small_crop)
-    readme = f"""# 堰塞坝开槽泄流情景（第35帧后开槽）
+        make_contact_sheet(output_dir / "preview_contact_sheet.jpg", preview_arrays, preview_times, display_global_max, small_crop, copy_frames)
+    readme = f"""# 堰塞坝开槽泄流情景（第{copy_frames}帧后开槽）
 
 本目录基于 `suanfa/kuijue` 现有静态帧独立生成，**不修改原始目录**。
 
@@ -661,9 +669,9 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
 | 时间范围 | 含义 |
 |---|---|
 | 1～{int(initial_time)} | 与未开槽工况逐字节一致 |
-| {int(first_generated_time)}～190 | 开槽泄流过渡 |
-| 200～255 | 沿真实河谷向下游传播 |
-| 256～300 | 下游衰减与退水 |
+| {int(first_generated_time)}～{int(transition_end_time)} | 开槽泄流过渡 |
+| {int(channel_start_time)}～255 | 沿真实河谷向下游传播 |
+| 256～{int(final_time)} | 下游衰减与退水 |
 
 ## 限制
 
@@ -677,7 +685,7 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="生成第35帧后开槽的地形约束 kuijue 历史回放数据")
+    parser = argparse.ArgumentParser(description=f"生成第{DEFAULT_COPY_FRAMES}帧后开槽的地形约束 kuijue 历史回放数据")
     parser.add_argument("--source-dir", type=Path, default=DEFAULT_SOURCE_DIR)
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
     parser.add_argument("--dem", type=Path, default=DEFAULT_DEM_PATH)
