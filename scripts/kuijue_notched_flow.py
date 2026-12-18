@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate a terrain-constrained notched-dam kuijue scenario.
 
-The first 28 frames (Depth1 .. Depth100) are copied byte-for-byte from the
-un-notched ``suanfa/kuijue`` scenario.  Starting from the frame-28 water body,
+The first 30 frames (Depth1 .. Depth120) are copied byte-for-byte from the
+un-notched ``suanfa/kuijue`` scenario.  Starting from the frame-30 water body,
 the reservoir is drawn down isovolumetrically and the released water is routed
 through a local-inertial shallow-water solver on the SeDongPu 30 m DEM.  The
 solver runs on a 20 m valley corridor following the DEM's natural curved
@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE_DIR = ROOT / "suanfa" / "kuijue"
 DEFAULT_OUTPUT_DIR = ROOT.parent.parent / "算法" / "kuijue_notched"
 DEFAULT_DEM_PATH = ROOT.parent.parent / "算法" / "案例" / "色东普" / "SeDongPu_DEM_30m.tif"
-DEFAULT_COPY_FRAMES = 28
+DEFAULT_COPY_FRAMES = 30
 DOWNSTREAM_TARGET_ROWCOL = (1880, 2100)
 
 SIM_FACTOR = 4
@@ -470,7 +470,7 @@ def generate(source_dir: Path, output_dir: Path, dem_path: Path, force: bool, ma
     cols_idx = (np.arange(ncols, dtype=np.float64) + 0.5) / SIM_FACTOR - 0.5
     rr5, cc5 = np.meshgrid(rows_idx, cols_idx, indexing="ij")
 
-    preview_times = [1, 10, 50, 100, 110, 120, 130, 150, 180, 200, 220, 240, 255, 280, 290, 300]
+    preview_times = [1, 10, 50, 100, 120, 130, 140, 150, 180, 200, 220, 240, 255, 280, 290, 300]
     preview_arrays: Dict[int, np.ndarray] = {}
     crop = (500, nrows, 700, ncols)
     small_crop = (crop[0] // 4, min((nrows + 3) // 4, crop[1] // 4 + 1), crop[2] // 4, min((ncols + 3) // 4, crop[3] // 4 + 1))
