@@ -64,7 +64,7 @@ def compute_bbox(meta: Dict[str, Any]):
     return bbox, center, west, south, east, north
 
 
-def copy_history(source_dir: Path, static_dir: Path, subdir: str, job_id: str, name: str, force: bool = False):
+def copy_history(source_dir: Path, static_dir: Path, subdir: str, job_id: str, name: str, force: bool = False, scenario_id: str = "", render_mode: str = "", barrier_edited: bool = False, notch_edited: bool = False):
     source_dir = source_dir.resolve()
     meta, pairs = read_meta(source_dir)
     if not (source_dir / "terrain.asc").is_file():
@@ -95,7 +95,14 @@ def copy_history(source_dir: Path, static_dir: Path, subdir: str, job_id: str, n
         source_map[target_name] = {"sourceFile": source_name, "frameTime": int(frame_time)}
 
     shutil.copy2(source_dir / "terrain.asc", frames_dir / "terrain.asc")
-    for optional in ("frames_meta.json", "transition_diagnostics.json", "terrain_input.tif"):
+    for optional in (
+        "frames_meta.json",
+        "transition_diagnostics.json",
+        "terrain_input.tif",
+        "generation_report.json",
+        "notched_diagnostics.json",
+        "README.md",
+    ):
         source_optional = source_dir / optional
         if source_optional.is_file():
             shutil.copy2(source_optional, job_dir / optional)
@@ -103,14 +110,22 @@ def copy_history(source_dir: Path, static_dir: Path, subdir: str, job_id: str, n
 
     bbox, center, west, south, _, _ = compute_bbox(meta)
     global_max = float(meta.get("globalMax") or 0.0)
+    resolved_scenario = (scenario_id or str(meta.get("scenarioId") or "")).strip() or "kuijue_static"
+    resolved_render_mode = (render_mode or "").strip() or (
+        "kuijue_notched" if resolved_scenario == "notched_open_channel" else "kuijue"
+    )
     created_ms = int(time.time() * 1000)
     render_meta = {
         "name": name,
         "model": "kuijue",
         "sourceModel": "kuijue",
         "field": "water",
-        "scenarioId": "kuijue_static",
-        "renderMode": "kuijue",
+        "scenarioId": resolved_scenario,
+        "scenarioName": meta.get("scenarioName") or name,
+        "scenarioType": meta.get("scenarioType") or "static",
+        "renderMode": resolved_render_mode,
+        "phaseRanges": meta.get("phaseRanges") or [],
+        "syntheticDemo": bool(meta.get("syntheticDemo")),
         "staticDemo": True,
         "sourceCrs": meta.get("crs") or "EPSG:32646",
         "ncols": int(meta["ncols"]),
@@ -139,8 +154,9 @@ def copy_history(source_dir: Path, static_dir: Path, subdir: str, job_id: str, n
         "timeStep": 1.0,
         "duration": float(max(frame_times)) if frame_times else 0.0,
         "sourceThicknessRatio": None,
-        "barrierEdited": False,
-        "notchEdited": False,
+        "scenarioId": resolved_scenario,
+        "barrierEdited": bool(barrier_edited),
+        "notchEdited": bool(notch_edited),
         "meta": render_meta,
     }
     (job_dir / "history_meta.json").write_text(json.dumps(history, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -153,6 +169,10 @@ def copy_history(source_dir: Path, static_dir: Path, subdir: str, job_id: str, n
         "centerLon": center[0],
         "centerLat": center[1],
         "globalMax": global_max,
+        "scenarioId": resolved_scenario,
+        "renderMode": resolved_render_mode,
+        "barrierEdited": bool(barrier_edited),
+        "notchEdited": bool(notch_edited),
     }
 
 
@@ -163,10 +183,25 @@ def main():
     parser.add_argument("--subdir", default=DEFAULT_SUBDIR)
     parser.add_argument("--job-id", default=DEFAULT_JOB_ID)
     parser.add_argument("--name", default=DEFAULT_NAME)
+    parser.add_argument("--scenario-id", default="")
+    parser.add_argument("--render-mode", default="")
+    parser.add_argument("--barrier-edited", action="store_true")
+    parser.add_argument("--notch-edited", action="store_true")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
     try:
-        result = copy_history(args.source_dir, args.static_dir, args.subdir, args.job_id, args.name, args.force)
+        result = copy_history(
+            args.source_dir,
+            args.static_dir,
+            args.subdir,
+            args.job_id,
+            args.name,
+            args.force,
+            args.scenario_id,
+            args.render_mode,
+            args.barrier_edited,
+            args.notch_edited,
+        )
     except Exception as exc:
         print(f"复制失败: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
