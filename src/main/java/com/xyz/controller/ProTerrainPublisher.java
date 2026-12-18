@@ -2,8 +2,6 @@ package com.xyz.controller;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 
 /**
  * Publishes the Pro bed terrain into the static frame directory used by the renderer.
@@ -25,8 +23,7 @@ final class ProTerrainPublisher {
                 new File(inputsDir, "zb.txt"),
                 new File(jobDir, "zb.txt"));
         if (source.isFile()) {
-            Files.createDirectories(framesDir.toPath());
-            Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            TerrainFilePublisher.publishIfChanged(source, target);
         }
         return target;
     }

@@ -12,7 +12,9 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Lightweight ESRI ASCII grid reader used by the avaflow beta renderer.
@@ -22,6 +24,8 @@ import java.util.Locale;
 final class AscGridMetadataReader {
     private static final CRSFactory CRS_FACTORY = new CRSFactory();
     private static final CoordinateTransformFactory TRANSFORM_FACTORY = new CoordinateTransformFactory();
+    private static final ThreadLocal<Map<String, CoordinateTransform>> TRANSFORM_CACHE =
+            ThreadLocal.withInitial(HashMap::new);
 
     private AscGridMetadataReader() {
     }
@@ -56,7 +60,15 @@ final class AscGridMetadataReader {
         }
     }
 
+    static GridInfo readHeader(File file) throws IOException {
+        return read(file, false);
+    }
+
     static GridInfo read(File file) throws IOException {
+        return read(file, true);
+    }
+
+    private static GridInfo read(File file, boolean scanValues) throws IOException {
         GridInfo info = new GridInfo();
         boolean hasXllCenter = false;
         boolean hasYllCenter = false;
@@ -65,7 +77,7 @@ final class AscGridMetadataReader {
         boolean dataStarted = false;
 
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                new FileInputStream(file), StandardCharsets.UTF_8))) {
+                new FileInputStream(file), StandardCharsets.UTF_8), 64 * 1024)) {
             String line;
             while ((line = reader.readLine()) != null) {
                 line = line.trim();
@@ -115,6 +127,10 @@ final class AscGridMetadataReader {
                     if (!dataStarted) {
                         continue;
                     }
+                }
+
+                if (!scanValues) {
+                    break;
                 }
 
                 for (String token : parts) {
@@ -172,9 +188,11 @@ final class AscGridMetadataReader {
         String srcName = sourceCrs == null || sourceCrs.trim().isEmpty()
                 ? "EPSG:32647"
                 : sourceCrs.trim();
-        CoordinateReferenceSystem source = CRS_FACTORY.createFromName(srcName);
-        CoordinateReferenceSystem target = CRS_FACTORY.createFromName("EPSG:4326");
-        CoordinateTransform transform = TRANSFORM_FACTORY.createTransform(source, target);
+        CoordinateTransform transform = TRANSFORM_CACHE.get().computeIfAbsent(srcName, name -> {
+            CoordinateReferenceSystem source = CRS_FACTORY.createFromName(name);
+            CoordinateReferenceSystem target = CRS_FACTORY.createFromName("EPSG:4326");
+            return TRANSFORM_FACTORY.createTransform(source, target);
+        });
         ProjCoordinate src = new ProjCoordinate(x, y);
         ProjCoordinate dst = new ProjCoordinate();
         transform.transform(src, dst);

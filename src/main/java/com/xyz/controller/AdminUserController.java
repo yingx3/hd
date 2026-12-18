@@ -2052,11 +2052,13 @@ public class AdminUserController {
     }
 
     /**
-     * 历史模拟记录：扫描静态目录 <staticDir>/<proStaticSubdir>/ 下的历史任务目录，
-     * 逐个读取 frames/ 与 frames_meta.json，返回可直接回放的结果列表。
+     * 历史模拟记录：扫描静态目录 <staticDir>/<proStaticSubdir>/ 下的历史任务目录。
+     * summary=true 只返回列表展示与回放判定所需的轻量信息，点击“加载”后再读取完整渲染元数据。
      */
     @GetMapping("/pro_history")
-    public ResponseEntity<?> proHistory(@RequestParam(value = "limit", required = false) Integer limit) {
+    public ResponseEntity<?> proHistory(
+            @RequestParam(value = "limit", required = false) Integer limit,
+            @RequestParam(value = "summary", defaultValue = "false") boolean summary) {
         int max = (limit == null || limit <= 0) ? 30 : Math.min(200, limit);
         File root = new File(staticDir, proStaticSubdir);
         List<Map<String, Object>> items = new ArrayList<>();
@@ -2065,79 +2067,8 @@ public class AdminUserController {
         if (dirs != null) {
             Arrays.sort(dirs, Comparator.comparing(File::getName).reversed());
             for (File dir : dirs) {
-                File framesDir = new File(dir, "frames");
-                if (!framesDir.isDirectory()) {
-                    continue;
-                }
-                String jobId = dir.getName();
-                if (!jobId.matches("[A-Za-z0-9_-]{1,96}")) {
-                    continue;
-                }
-                // 跳过冰岩崩启动模型触发的动画任务（含改版前的历史任务）
-                if (isAvainitProJob(jobId, dir)) {
-                    continue;
-                }
-                Map<String, Object> pythonMeta = new LinkedHashMap<>();
-                File metaFile = new File(framesDir, "frames_meta.json");
-                if (metaFile.isFile()) {
-                    try {
-                        pythonMeta = OBJECT_MAPPER.readValue(metaFile,
-                                new TypeReference<Map<String, Object>>() {
-                                });
-                    } catch (Exception ignored) {
-                        // 元数据损坏时仍尝试按帧文件名回放
-                    }
-                }
-                String sourceCrs = (pythonMeta.get("sourceCrs") == null)
-                        ? ""
-                        : String.valueOf(pythonMeta.get("sourceCrs")).trim();
-
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("jobId", jobId);
-                long createdEpoch = 0L;
-                String[] idParts = jobId.split("_");
-                if (idParts.length >= 2) {
-                    try {
-                        createdEpoch = Long.parseLong(idParts[1]);
-                    } catch (NumberFormatException ignored) {
-                        createdEpoch = 0L;
-                    }
-                }
-                if (createdEpoch <= 0L) {
-                    createdEpoch = dir.lastModified();
-                }
-                item.put("createdAtEpoch", createdEpoch);
-                item.put("createdAtText", new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
-                        .format(new java.util.Date(createdEpoch)));
-                item.put("field", pythonMeta.get("field"));
-                item.put("name", pythonMeta.get("name"));
-                item.put("tmax", pythonMeta.get("tmax"));
-                item.put("interval", pythonMeta.get("interval"));
-                item.put("globalMax", pythonMeta.get("globalMax"));
-                Double depthScale = null;
-                Object thinning = pythonMeta.get("depthThinning");
-                if (thinning instanceof Map) {
-                    Object scale = ((Map<?, ?>) thinning).get("scale");
-                    if (scale instanceof Number) {
-                        depthScale = ((Number) scale).doubleValue();
-                    }
-                }
-                item.put("depthScale", depthScale);
-                Object edits = pythonMeta.get("terrainEdits");
-                item.put("terrainEdited", (edits instanceof Collection) && !((Collection<?>) edits).isEmpty());
-
-                try {
-                    Map<String, Object> conv = prepareProFrames(framesDir, jobId, jobId, sourceCrs);
-                    int frameCount = ((Number) conv.get("frameCount")).intValue();
-                    if (frameCount <= 0) {
-                        continue;
-                    }
-                    item.put("frameCount", frameCount);
-                    item.put("bbox", conv.get("bbox"));
-                    item.put("meta", conv.get("meta"));
-                    item.put("result", conv);
-                } catch (Exception e) {
-                    System.err.println("Pro 历史记录读取失败 " + jobId + ": " + e.getMessage());
+                Map<String, Object> item = buildProHistoryItem(dir, dir.getName(), !summary);
+                if (item == null) {
                     continue;
                 }
                 total++;
@@ -2151,6 +2082,105 @@ public class AdminUserController {
         resp.put("total", total);
         resp.put("items", items);
         return ResponseEntity.ok(resp);
+    }
+
+    /** 单条历史记录的完整渲染元数据，供点击“加载”时按需读取。 */
+    @GetMapping("/pro_history_detail")
+    public ResponseEntity<?> proHistoryDetail(@RequestParam("jobId") String jobId) {
+        try {
+            String safeJobId = requireAvaflowJobId(jobId);
+            File root = new File(staticDir, proStaticSubdir);
+            File dir = new File(root, safeJobId);
+            if (!dir.isDirectory()) {
+                return ResponseEntity.status(404).body(Collections.singletonMap("message", "历史任务不存在"));
+            }
+            Map<String, Object> item = buildProHistoryItem(dir, safeJobId, true);
+            if (item == null) {
+                return ResponseEntity.status(404).body(Collections.singletonMap("message", "历史记录缺少可回放帧"));
+            }
+            return ResponseEntity.ok(item);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("message", e.getMessage()));
+        } catch (Exception e) {
+            System.err.println("Pro 历史记录详情读取失败 " + jobId + ": " + e.getMessage());
+            return ResponseEntity.internalServerError().body(Collections.singletonMap("message", "历史记录详情读取失败"));
+        }
+    }
+
+    private Map<String, Object> buildProHistoryItem(File dir, String jobId, boolean includeRenderMetadata) {
+        File framesDir = new File(dir, "frames");
+        if (!framesDir.isDirectory() || jobId == null || !jobId.matches("[A-Za-z0-9_-]{1,96}")) {
+            return null;
+        }
+        // 跳过冰岩崩启动模型触发的动画任务（含改版前的历史任务）
+        if (isAvainitProJob(jobId, dir)) {
+            return null;
+        }
+        Map<String, Object> pythonMeta = new LinkedHashMap<>();
+        File metaFile = new File(framesDir, "frames_meta.json");
+        if (metaFile.isFile()) {
+            try {
+                pythonMeta = OBJECT_MAPPER.readValue(metaFile,
+                        new TypeReference<Map<String, Object>>() {
+                        });
+            } catch (Exception ignored) {
+                // 元数据损坏时仍尝试按帧文件名回放
+            }
+        }
+        String sourceCrs = (pythonMeta.get("sourceCrs") == null)
+                ? ""
+                : String.valueOf(pythonMeta.get("sourceCrs")).trim();
+
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("jobId", jobId);
+        long createdEpoch = 0L;
+        String[] idParts = jobId.split("_");
+        if (idParts.length >= 2) {
+            try {
+                createdEpoch = Long.parseLong(idParts[1]);
+            } catch (NumberFormatException ignored) {
+                createdEpoch = 0L;
+            }
+        }
+        if (createdEpoch <= 0L) {
+            createdEpoch = dir.lastModified();
+        }
+        item.put("createdAtEpoch", createdEpoch);
+        item.put("createdAtText", new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
+                .format(new java.util.Date(createdEpoch)));
+        item.put("field", pythonMeta.get("field"));
+        item.put("name", pythonMeta.get("name"));
+        item.put("tmax", pythonMeta.get("tmax"));
+        item.put("interval", pythonMeta.get("interval"));
+        item.put("globalMax", pythonMeta.get("globalMax"));
+        Double depthScale = null;
+        Object thinning = pythonMeta.get("depthThinning");
+        if (thinning instanceof Map) {
+            Object scale = ((Map<?, ?>) thinning).get("scale");
+            if (scale instanceof Number) {
+                depthScale = ((Number) scale).doubleValue();
+            }
+        }
+        item.put("depthScale", depthScale);
+        Object edits = pythonMeta.get("terrainEdits");
+        item.put("terrainEdited", (edits instanceof Collection) && !((Collection<?>) edits).isEmpty());
+
+        try {
+            Map<String, Object> conv = prepareProFrames(
+                    framesDir, jobId, jobId, sourceCrs, includeRenderMetadata, pythonMeta);
+            int frameCount = ((Number) conv.get("frameCount")).intValue();
+            if (frameCount <= 0) {
+                return null;
+            }
+            item.put("frameCount", frameCount);
+            item.put("bbox", conv.get("bbox"));
+            item.put("meta", conv.get("meta"));
+            item.put("result", conv);
+        } catch (Exception e) {
+            System.err.println("Pro 历史记录读取失败 " + jobId + ": " + e.getMessage());
+            return null;
+        }
+        return item;
     }
     /** 汇总 Pro 输出帧的网格元数据（供前端 DebrisFlow 渲染与相机定位）。 */
     /** 是否为冰岩崩启动模型触发的动力学任务（不进入动力学模型历史记录）。 */
@@ -2257,8 +2287,18 @@ public class AdminUserController {
         return legacy != null && legacy.length > 0;
     }
     private Map<String, Object> prepareProFrames(File framesDir, String prefix, String jobId, String sourceCrs)
-
             throws Exception {
+        return prepareProFrames(framesDir, prefix, jobId, sourceCrs, true, null);
+    }
+
+    private Map<String, Object> prepareProFrames(
+            File framesDir,
+            String prefix,
+            String jobId,
+            String sourceCrs,
+            boolean includeRenderMetadata,
+            Map<String, Object> preloadedPythonMeta
+    ) throws Exception {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("outputBase", "/ng/" + proStaticSubdir + "/" + jobId);
         out.put("ascBase", "/ng/" + proStaticSubdir + "/" + jobId + "/frames");
@@ -2280,30 +2320,42 @@ public class AdminUserController {
         meta.put("frameCount", frameFiles.size());
         meta.put("prefix", prefix);
 
-        File metaFile = new File(framesDir, "frames_meta.json");
-        if (metaFile.isFile()) {
-            try {
-                Map<String, Object> pythonMeta = OBJECT_MAPPER.readValue(metaFile,
-                        new TypeReference<Map<String, Object>>() {
-                        });
-                // terrainEdits / depthThinning 一并透传给前端：前者用于确认「拦挡范围是否真的生效」，
-                // 后者用于说明本次物源削薄比例。
-                for (String key : Arrays.asList("field", "globalMax", "globalMin", "dx", "dy",
-                        "interval", "tmax", "ncols", "nrows", "cellsize",
-                        "terrainEdits", "depthThinning")) {
-                    if (pythonMeta.get(key) != null) {
-                        meta.put(key, pythonMeta.get(key));
-                    }
+        Map<String, Object> pythonMeta = preloadedPythonMeta;
+        if (pythonMeta == null) {
+            pythonMeta = new LinkedHashMap<>();
+            File metaFile = new File(framesDir, "frames_meta.json");
+            if (metaFile.isFile()) {
+                try {
+                    pythonMeta = OBJECT_MAPPER.readValue(metaFile,
+                            new TypeReference<Map<String, Object>>() {
+                            });
+                } catch (Exception e) {
+                    System.err.println("frames_meta.json 解析失败: " + e.getMessage());
                 }
-            } catch (Exception e) {
-                System.err.println("frames_meta.json \u89e3\u6790\u5931\u8d25: " + e.getMessage());
+            }
+        }
+        // terrainEdits / depthThinning 一并透传给前端：前者用于确认「拦挡范围是否真的生效」，
+        // 后者用于说明本次物源削薄比例。
+        for (String key : Arrays.asList("field", "globalMax", "globalMin", "dx", "dy",
+                "interval", "tmax", "ncols", "nrows", "cellsize",
+                "terrainEdits", "depthThinning")) {
+            if (pythonMeta.get(key) != null) {
+                meta.put(key, pythonMeta.get(key));
             }
         }
 
-        File terrainAsc = ProTerrainPublisher.publish(framesDir, new File(proJobsRootDir(), jobId));
+        File terrainAsc = new File(framesDir, "terrain.asc");
+        if (includeRenderMetadata) {
+            terrainAsc = ProTerrainPublisher.publish(framesDir, new File(proJobsRootDir(), jobId));
+        }
         if (!frameFiles.isEmpty()) {
             File first = new File(framesDir, frameFiles.get(0));
-            AscGridMetadataReader.GridInfo info = AscGridMetadataReader.read(first);
+            boolean needsFlowStats = includeRenderMetadata
+                    && (!(meta.get("globalMax") instanceof Number)
+                    || !(meta.get("globalMin") instanceof Number));
+            AscGridMetadataReader.GridInfo info = needsFlowStats
+                    ? AscGridMetadataReader.read(first)
+                    : AscGridMetadataReader.readHeader(first);
             meta.putIfAbsent("ncols", info.ncols);
             meta.putIfAbsent("nrows", info.nrows);
             meta.putIfAbsent("cellsize", info.cellSize);
@@ -2321,12 +2373,12 @@ public class AdminUserController {
                 meta.put("centerLon", null);
                 meta.put("centerLat", null);
                 meta.put("bbox", null);
-                System.err.println("Pro \u5750\u6807\u8f6c\u6362\u5931\u8d25: " + e.getMessage());
+                System.err.println("Pro 坐标转换失败: " + e.getMessage());
             }
 
-            if (terrainAsc.isFile()) {
+            if (includeRenderMetadata && terrainAsc.isFile()) {
                 try {
-                    AscGridMetadataReader.GridInfo terrainInfo = AscGridMetadataReader.read(terrainAsc);
+                    AscGridMetadataReader.GridInfo terrainInfo = AscTerrainStatsCache.read(terrainAsc);
                     Object maxValue = meta.get("globalMax");
                     double depthMax = maxValue instanceof Number ? ((Number) maxValue).doubleValue() : 0.0;
                     AscVolumeMetadata.enrich(meta, terrainInfo, info, depthMax);
@@ -2342,8 +2394,6 @@ public class AdminUserController {
 
         return out;
     }
-
-
     private String requireAvaflowJobId(String value) {
         String jobId = value == null ? "" : value.trim();
         if (!jobId.matches("[A-Za-z0-9_-]{1,96}")) {

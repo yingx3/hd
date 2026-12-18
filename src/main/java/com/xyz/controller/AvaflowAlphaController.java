@@ -25,6 +25,7 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
@@ -305,7 +306,8 @@ public class AvaflowAlphaController {
     @GetMapping("/avaflow_alpha_history")
     public ResponseEntity<?> alphaHistory(
             @RequestParam(value = "limit", required = false) Integer limit,
-            @RequestParam(value = "kind", required = false) String kind) {
+            @RequestParam(value = "kind", required = false) String kind,
+            @RequestParam(value = "summary", defaultValue = "false") boolean summary) {
         int max = (limit == null || limit <= 0) ? 30 : Math.min(200, limit);
         String filter = kind == null ? "alpha" : kind.trim().toLowerCase(Locale.ROOT);
         File root = new File(alphaStaticDir, alphaStaticSubdir);
@@ -320,7 +322,7 @@ public class AvaflowAlphaController {
                     continue;
                 }
                 try {
-                    Map<String, Object> item = buildAlphaHistoryItem(dir, jobId);
+                    Map<String, Object> item = buildAlphaHistoryItem(dir, jobId, !summary);
                     if (item == null) {
                         continue;
                     }
@@ -346,6 +348,28 @@ public class AvaflowAlphaController {
         response.put("total", total);
         response.put("items", items);
         return ResponseEntity.ok(response);
+    }
+
+    @GetMapping("/avaflow_alpha_history_detail")
+    public ResponseEntity<?> alphaHistoryDetail(@RequestParam("jobId") String jobId) {
+        if (jobId == null || !jobId.matches("[A-Za-z0-9_-]{1,96}")) {
+            return ResponseEntity.badRequest().body(Collections.singletonMap("message", "无效的历史任务ID"));
+        }
+        File root = new File(alphaStaticDir, alphaStaticSubdir);
+        File dir = new File(root, jobId);
+        if (!dir.isDirectory()) {
+            return ResponseEntity.status(404).body(Collections.singletonMap("message", "历史任务不存在"));
+        }
+        try {
+            Map<String, Object> item = buildAlphaHistoryItem(dir, jobId, true);
+            if (item == null) {
+                return ResponseEntity.status(404).body(Collections.singletonMap("message", "历史记录缺少可回放帧"));
+            }
+            return ResponseEntity.ok(item);
+        } catch (Exception e) {
+            System.err.println("avaflow_alpha 历史记录详情读取失败 " + jobId + ": " + e.getMessage());
+            return ResponseEntity.internalServerError().body(Collections.singletonMap("message", "历史记录详情读取失败"));
+        }
     }
 
     private void runAlphaJob(Map<String, Object> job, File exe, File paramsFile,
@@ -459,8 +483,16 @@ public class AvaflowAlphaController {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private Map<String, Object> buildAlphaHistoryItem(File jobDir, String jobId) throws Exception {
+        return buildAlphaHistoryItem(jobDir, jobId, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> buildAlphaHistoryItem(
+            File jobDir,
+            String jobId,
+            boolean includeRenderMetadata
+    ) throws Exception {
         File framesDir = new File(jobDir, "frames");
         if (!framesDir.isDirectory()) {
             return null;
@@ -469,7 +501,10 @@ public class AvaflowAlphaController {
         if (files == null || files.length == 0) {
             return null;
         }
-        File terrainAsc = publishTerrainAsc(framesDir, jobId);
+        File terrainAsc = new File(framesDir, "terrain.asc");
+        if (includeRenderMetadata) {
+            terrainAsc = publishTerrainAsc(framesDir, jobId);
+        }
         Arrays.sort(files, Comparator.comparing(File::getName));
         int frameCount = files.length;
 
@@ -540,7 +575,7 @@ public class AvaflowAlphaController {
 
         // 旧版本写入的 history_meta.json 可能缺少三维渲染所需的地形范围；
         // 每次读取历史时按当前 frames/terrain.asc 重新补齐，保证实时与历史回放走同一渲染链路。
-        if (terrainAsc.isFile()) {
+        if (includeRenderMetadata && terrainAsc.isFile()) {
             try {
                 enrichAlphaTerrainMetadata(meta, terrainAsc, files[0]);
             } catch (Exception e) {
@@ -626,9 +661,7 @@ public class AvaflowAlphaController {
     private File publishTerrainAsc(File framesDir, String jobId) throws IOException {
         File source = new File(new File(alphaJobDir(jobId), "input"), "z.asc");
         File target = new File(framesDir, "terrain.asc");
-        if (source.isFile()) {
-            Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        }
+        TerrainFilePublisher.publishIfChanged(source, target);
         return target;
     }
 
@@ -638,8 +671,8 @@ public class AvaflowAlphaController {
                 || !terrainAsc.isFile() || !firstFrame.isFile()) {
             return;
         }
-        AscGridMetadataReader.GridInfo terrainInfo = AscGridMetadataReader.read(terrainAsc);
-        AscGridMetadataReader.GridInfo flowInfo = AscGridMetadataReader.read(firstFrame);
+        AscGridMetadataReader.GridInfo terrainInfo = AscTerrainStatsCache.read(terrainAsc);
+        AscGridMetadataReader.GridInfo flowInfo = AscGridMetadataReader.readHeader(firstFrame);
         Object maxValue = meta.get("globalMax");
         double depthMax = maxValue instanceof Number ? ((Number) maxValue).doubleValue() : 0.0;
         AscVolumeMetadata.enrich(meta, terrainInfo, flowInfo, depthMax);
