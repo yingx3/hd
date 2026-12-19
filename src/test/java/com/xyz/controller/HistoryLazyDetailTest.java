@@ -79,6 +79,49 @@ class HistoryLazyDetailTest {
     }
 
     @Test
+    void proHistoryFiltersRegulationAndSimulationRuns() throws Exception {
+        Path staticRoot = Files.createDirectories(tempDir.resolve("static-filter"));
+        String simulationJobId = "pro_1797592146197_sim00001";
+        String regulationJobId = "pro_1797592146198_reg00001";
+        writeProHistoryJob(staticRoot, simulationJobId, false);
+        writeProHistoryJob(staticRoot, regulationJobId, true);
+
+        Field staticDirField = AdminUserController.class.getDeclaredField("staticDir");
+        staticDirField.setAccessible(true);
+        Object oldStaticDir = staticDirField.get(null);
+        AdminUserController controller = new AdminUserController();
+        setField(controller, "projectRoot", tempDir.toString());
+        setField(controller, "proStaticSubdir", "pro");
+        setField(controller, "proSourceCrs", "EPSG:32647");
+        controller.setStaticDir(staticRoot.toString());
+        try {
+            ResponseEntity<?> regulationResponse = controller.proHistory(50, true, "regulation");
+            assertEquals(200, regulationResponse.getStatusCodeValue());
+            List<Map<String, Object>> regulationItems =
+                    (List<Map<String, Object>>) ((Map<?, ?>) regulationResponse.getBody()).get("items");
+            assertEquals(1, regulationItems.size());
+            assertEquals(regulationJobId, regulationItems.get(0).get("jobId"));
+            assertTrue(Boolean.TRUE.equals(regulationItems.get(0).get("terrainEdited")));
+
+            ResponseEntity<?> simulationResponse = controller.proHistory(50, true, "simulation");
+            assertEquals(200, simulationResponse.getStatusCodeValue());
+            List<Map<String, Object>> simulationItems =
+                    (List<Map<String, Object>>) ((Map<?, ?>) simulationResponse.getBody()).get("items");
+            assertEquals(1, simulationItems.size());
+            assertEquals(simulationJobId, simulationItems.get(0).get("jobId"));
+            assertFalse(Boolean.TRUE.equals(simulationItems.get(0).get("terrainEdited")));
+
+            ResponseEntity<?> allResponse = controller.proHistory(50, true);
+            List<Map<String, Object>> allItems =
+                    (List<Map<String, Object>>) ((Map<?, ?>) allResponse.getBody()).get("items");
+            assertEquals(2, allItems.size());
+        } finally {
+            staticDirField.set(null, oldStaticDir);
+            setField(controller, "projectRoot", null);
+        }
+    }
+
+    @Test
     void alphaSummarySkipsTerrainEnrichmentUntilDetailIsRequested() throws Exception {
         Path staticRoot = Files.createDirectories(tempDir.resolve("alpha-static"));
         String jobId = "alpha_1797592146197_abcd5678";
@@ -130,6 +173,22 @@ class HistoryLazyDetailTest {
         assertEquals(100.0, ((Number) detailMeta.get("terrainMin")).doubleValue());
         assertEquals(130.0, ((Number) detailMeta.get("terrainMax")).doubleValue());
         assertEquals(100.0, ((Number) detailMeta.get("volumeMin")).doubleValue());
+    }
+
+    private static void writeProHistoryJob(Path staticRoot, String jobId, boolean regulation) throws Exception {
+        Path framesDir = Files.createDirectories(staticRoot.resolve("pro").resolve(jobId).resolve("frames"));
+        Files.writeString(framesDir.resolve(jobId + "_hflow0001.asc"), ascii("0 5\n0 0\n"));
+        Files.writeString(framesDir.resolve("terrain.asc"), ascii("100 110\n120 130\n"));
+
+        Map<String, Object> frameMeta = new LinkedHashMap<>();
+        frameMeta.put("model", "pro");
+        frameMeta.put("field", "solid");
+        frameMeta.put("globalMax", 5.0);
+        frameMeta.put("sourceCrs", "EPSG:32647");
+        frameMeta.put("terrainEdits", regulation
+                ? List.of(Map.of("type", "barrier", "height", 5))
+                : List.of());
+        MAPPER.writeValue(framesDir.resolve("frames_meta.json").toFile(), frameMeta);
     }
 
     private static String ascii(String body) {

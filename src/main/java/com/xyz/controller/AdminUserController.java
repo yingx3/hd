@@ -2058,8 +2058,10 @@ public class AdminUserController {
     @GetMapping("/pro_history")
     public ResponseEntity<?> proHistory(
             @RequestParam(value = "limit", required = false) Integer limit,
-            @RequestParam(value = "summary", defaultValue = "false") boolean summary) {
+            @RequestParam(value = "summary", defaultValue = "false") boolean summary,
+            @RequestParam(value = "kind", required = false) String kind) {
         int max = (limit == null || limit <= 0) ? 30 : Math.min(200, limit);
+        String filter = kind == null ? "" : kind.trim().toLowerCase(Locale.ROOT);
         File root = new File(staticDir, proStaticSubdir);
         List<Map<String, Object>> items = new ArrayList<>();
         int total = 0;
@@ -2069,6 +2071,13 @@ public class AdminUserController {
             for (File dir : dirs) {
                 Map<String, Object> item = buildProHistoryItem(dir, dir.getName(), !summary);
                 if (item == null) {
+                    continue;
+                }
+                boolean regulation = isProRegulationHistoryItem(item);
+                if ("regulation".equals(filter) && !regulation) {
+                    continue;
+                }
+                if ("simulation".equals(filter) && regulation) {
                     continue;
                 }
                 total++;
@@ -2082,6 +2091,10 @@ public class AdminUserController {
         resp.put("total", total);
         resp.put("items", items);
         return ResponseEntity.ok(resp);
+    }
+
+    public ResponseEntity<?> proHistory(Integer limit, boolean summary) {
+        return proHistory(limit, summary, null);
     }
 
     /** 单条历史记录的完整渲染元数据，供点击“加载”时按需读取。 */
@@ -2182,6 +2195,40 @@ public class AdminUserController {
         }
         return item;
     }
+
+    /** 判断一条 Pro 历史记录是否属于灾害链断链调控工况。 */
+    private boolean isProRegulationHistoryItem(Map<String, Object> item) {
+        if (item == null) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(item.get("terrainEdited"))
+                || Boolean.TRUE.equals(item.get("barrierEdited"))
+                || Boolean.TRUE.equals(item.get("notchEdited"))) {
+            return true;
+        }
+        if (isNotchedOpenChannelScenario(item.get("scenarioId"))) {
+            return true;
+        }
+        Object meta = item.get("meta");
+        if (meta instanceof Map && isNotchedOpenChannelScenario(((Map<?, ?>) meta).get("scenarioId"))) {
+            return true;
+        }
+        Object result = item.get("result");
+        if (result instanceof Map) {
+            Object resultMeta = ((Map<?, ?>) result).get("meta");
+            if (resultMeta instanceof Map
+                    && isNotchedOpenChannelScenario(((Map<?, ?>) resultMeta).get("scenarioId"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isNotchedOpenChannelScenario(Object value) {
+        return value != null
+                && "notched_open_channel".equalsIgnoreCase(String.valueOf(value).trim());
+    }
+
     /** 汇总 Pro 输出帧的网格元数据（供前端 DebrisFlow 渲染与相机定位）。 */
     /** 是否为冰岩崩启动模型触发的动力学任务（不进入动力学模型历史记录）。 */
     /** 冰岩崩启动模型的历史源区（供动力学模型选择调用）。 */
