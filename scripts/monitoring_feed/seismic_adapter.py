@@ -27,7 +27,7 @@ DEFAULT_MAX_POINTS_PER_FILE = 30000
 DEFAULT_DEVICE_ID = 5200369
 DEFAULT_DEVICE_FALLBACK = {
     "deviceId": DEFAULT_DEVICE_ID,
-    "name": "地震动监测站-69",
+    "name": "易贡369站",
     "lng": 94.9278,
     "lat": 29.7499,
     "height": 0,
